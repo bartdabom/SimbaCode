@@ -1,0 +1,5707 @@
+// action_logger.simba
+
+unit ActionLogger;
+
+interface
+
+uses
+  SysUtils, Classes;
+
+type
+  TLogLevel = (llDebug, llInfo, llWarning, llError, llCritical);
+
+  TActionLogger = class
+  private
+    FLogFile: String;
+    FConsoleOutput: Boolean;
+    FMinLogLevel: TLogLevel;
+    FLogBuffer: TStringList;
+    FAutoFlush: Boolean;
+    FSessionStart: TDateTime;
+    FActionCount: Integer;
+
+    function GetLogLevelStr(Level: TLogLevel): String;
+    function GetTimestamp: String;
+    procedure WriteToFile(const Line: String);
+  public
+    constructor Create(const LogFileName: String; ConsoleOutput: Boolean = True;
+                       MinLevel: TLogLevel = llDebug; AutoFlush: Boolean = True);
+    destructor Destroy; override;
+
+    // Main logging methods
+    procedure Debug(const Message: String);
+    procedure Info(const Message: String);
+    procedure Warning(const Message: String);
+    procedure Error(const Message: String);
+    procedure Critical(const Message: String);
+
+    // Specialized logging
+    procedure LogAction(const ActionName: String; const Details: String = '');
+    procedure LogStateChange(const StateName: String; const OldValue, NewValue: String);
+    procedure LogClick(X, Y: Integer; const ObjectName: String = '');
+    procedure LogVisionResult(const TemplateName: String; MatchCount: Integer);
+    procedure LogError(const ErrorMessage: String; const StackTrace: String = '');
+
+    // Performance tracking
+    procedure StartPerformanceTimer(const TimerName: String);
+    procedure EndPerformanceTimer(const TimerName: String);
+
+    // Statistics
+    function GetActionsPerHour: Double;
+    function GetSessionDuration: String;
+    procedure LogStatistics;
+
+    // Utility
+    procedure Flush;
+    procedure Clear;
+    procedure SetMinLogLevel(Level: TLogLevel);
+  end;
+
+implementation
+
+uses
+  DateUtils;
+
+{ TActionLogger }
+
+constructor TActionLogger.Create(const LogFileName: String; ConsoleOutput: Boolean;
+                                  MinLevel: TLogLevel; AutoFlush: Boolean);
+begin
+  inherited Create;
+  FLogFile := LogFileName;
+  FConsoleOutput := ConsoleOutput;
+  FMinLogLevel := MinLevel;
+  FAutoFlush := AutoFlush;
+  FLogBuffer := TStringList.Create;
+  FSessionStart := Now;
+  FActionCount := 0;
+
+  // Write session header
+  WriteToFile('═══════════════════════════════════════════════════════════');
+  WriteToFile(Format('Session Started: %s', [FormatDateTime('yyyy-mm-dd hh:nn:ss', Now)]));
+  WriteToFile('═══════════════════════════════════════════════════════════');
+end;
+
+destructor TActionLogger.Destroy;
+begin
+  LogStatistics;
+  WriteToFile('═══════════════════════════════════════════════════════════');
+  WriteToFile(Format('Session Ended: %s', [FormatDateTime('yyyy-mm-dd hh:nn:ss', Now)]));
+  WriteToFile('═══════════════════════════════════════════════════════════');
+  Flush;
+  FLogBuffer.Free;
+  inherited;
+end;
+
+function TActionLogger.GetLogLevelStr(Level: TLogLevel): String;
+begin
+  case Level of
+    llDebug: Result := 'DEBUG';
+    llInfo: Result := 'INFO ';
+    llWarning: Result := 'WARN ';
+    llError: Result := 'ERROR';
+    llCritical: Result := 'CRIT ';
+  end;
+end;
+
+function TActionLogger.GetTimestamp: String;
+begin
+  Result := FormatDateTime('hh:nn:ss.zzz', Now);
+end;
+
+procedure TActionLogger.WriteToFile(const Line: String);
+begin
+  FLogBuffer.Add(Line);
+
+  if FConsoleOutput then
+    WriteLn(Line);
+
+  if FAutoFlush then
+    Flush;
+end;
+
+procedure TActionLogger.Flush;
+begin
+  if FLogBuffer.Count > 0 then
+  begin
+    FLogBuffer.SaveToFile(FLogFile);
+    FLogBuffer.Clear;
+  end;
+end;
+
+procedure TActionLogger.Debug(const Message: String);
+begin
+  if FMinLogLevel <= llDebug then
+    WriteToFile(Format('[%s] [%s] %s', [GetTimestamp, GetLogLevelStr(llDebug), Message]));
+end;
+
+procedure TActionLogger.Info(const Message: String);
+begin
+  if FMinLogLevel <= llInfo then
+    WriteToFile(Format('[%s] [%s] %s', [GetTimestamp, GetLogLevelStr(llInfo), Message]));
+end;
+
+procedure TActionLogger.Warning(const Message: String);
+begin
+  if FMinLogLevel <= llWarning then
+    WriteToFile(Format('[%s] [%s] %s', [GetTimestamp, GetLogLevelStr(llWarning), Message]));
+end;
+
+procedure TActionLogger.Error(const Message: String);
+begin
+  if FMinLogLevel <= llError then
+    WriteToFile(Format('[%s] [%s] %s', [GetTimestamp, GetLogLevelStr(llError), Message]));
+end;
+
+procedure TActionLogger.Critical(const Message: String);
+begin
+  WriteToFile(Format('[%s] [%s] %s', [GetTimestamp, GetLogLevelStr(llCritical), Message]));
+  Flush; // Always flush critical errors
+end;
+
+procedure TActionLogger.LogAction(const ActionName: String; const Details: String);
+begin
+  Inc(FActionCount);
+  if Details <> '' then
+    Info(Format('ACTION: %s - %s', [ActionName, Details]))
+  else
+    Info(Format('ACTION: %s', [ActionName]));
+end;
+
+procedure TActionLogger.LogStateChange(const StateName: String; const OldValue, NewValue: String);
+begin
+  Info(Format('STATE CHANGE: %s [%s → %s]', [StateName, OldValue, NewValue]));
+end;
+
+procedure TActionLogger.LogClick(X, Y: Integer; const ObjectName: String);
+begin
+  if ObjectName <> '' then
+    Debug(Format('CLICK: (%d, %d) - %s', [X, Y, ObjectName]))
+  else
+    Debug(Format('CLICK: (%d, %d)', [X, Y]));
+end;
+
+procedure TActionLogger.LogVisionResult(const TemplateName: String; MatchCount: Integer);
+begin
+  Debug(Format('VISION: %s - %d matches found', [TemplateName, MatchCount]));
+end;
+
+procedure TActionLogger.LogError(const ErrorMessage: String; const StackTrace: String);
+begin
+  Error(Format('EXCEPTION: %s', [ErrorMessage]));
+  if StackTrace <> '' then
+    Error(Format('STACK: %s', [StackTrace]));
+end;
+
+procedure TActionLogger.StartPerformanceTimer(const TimerName: String);
+begin
+  Debug(Format('TIMER START: %s', [TimerName]));
+end;
+
+procedure TActionLogger.EndPerformanceTimer(const TimerName: String);
+begin
+  Debug(Format('TIMER END: %s', [TimerName]));
+end;
+
+function TActionLogger.GetActionsPerHour: Double;
+var
+  ElapsedHours: Double;
+begin
+  ElapsedHours := (Now - FSessionStart) * 24; // Convert days to hours
+  if ElapsedHours > 0 then
+    Result := FActionCount / ElapsedHours
+  else
+    Result := 0;
+end;
+
+function TActionLogger.GetSessionDuration: String;
+var
+  Duration: TDateTime;
+  Hours, Minutes, Seconds: Word;
+begin
+  Duration := Now - FSessionStart;
+  DecodeTime(Duration, Hours, Minutes, Seconds, Word(0));
+  Result := Format('%dh %dm %ds', [Hours, Minutes, Seconds]);
+end;
+
+procedure TActionLogger.LogStatistics;
+begin
+  Info('───────────────────────────────────────────────────────────');
+  Info(Format('Session Duration: %s', [GetSessionDuration]));
+  Info(Format('Total Actions: %d', [FActionCount]));
+  Info(Format('Actions/Hour: %.1f', [GetActionsPerHour]));
+  Info('───────────────────────────────────────────────────────────');
+end;
+
+procedure TActionLogger.Clear;
+begin
+  FLogBuffer.Clear;
+end;
+
+procedure TActionLogger.SetMinLogLevel(Level: TLogLevel);
+begin
+  FMinLogLevel := Level;
+  Info(Format('Log level changed to: %s', [GetLogLevelStr(Level)]));
+end;
+
+end.
+
+// attention_simulator.simba
+
+unit AttentionSimulator;
+
+interface
+
+uses
+  SysUtils, Classes, StateManager, ActionLogger, RandomizationEngine;
+
+type
+  TAttentionState = (asFullyFocused, asNormal, asDistracted, asZonedOut);
+
+  TAttentionSimulator = class
+  private
+    FStateManager: TGameStateManager;
+    FLogger: TActionLogger;
+    FRandEngine: TRandomizationEngine;
+
+    FCurrentAttention: TAttentionState;
+    FSessionStart: TDateTime;
+    FLastAttentionChange: TDateTime;
+    FLastCameraMove: TDateTime;
+
+    procedure UpdateAttentionState;
+    function GetAttentionMultiplier: Double;
+  public
+    constructor Create(StateManager: TGameStateManager;
+                       Logger: TActionLogger;
+                       RandEngine: TRandomizationEngine);
+    destructor Destroy; override;
+
+    // Attention simulation
+    procedure SimulateAttentionSpan;
+    function GetCurrentAttention: TAttentionState;
+    function GetReactionTimeMS: Integer;
+
+    // Camera movements (attention indicators)
+    procedure RandomCameraMovement;
+    procedure LookAroundIdle;
+    procedure ZoomCamera;
+    procedure RotateCamera(Degrees: Integer);
+
+    // Tab switching (checking stats, skills, etc.)
+    procedure RandomTabSwitch;
+    procedure CheckStats;
+    procedure CheckQuests;
+    procedure ReadChat;
+
+    // Attention lapses
+    procedure SimulateDistraction;
+    procedure SimulateZoneOut;
+    procedure RecoverAttention;
+
+    // Integration
+    function ModifyActionDelay(BaseDelayMS: Integer): Integer;
+    procedure SimulateWhileWaiting(WaitTimeMS: Integer);
+  end;
+
+implementation
+
+uses
+  DateUtils, Math, Windows;
+
+{ TAttentionSimulator }
+
+constructor TAttentionSimulator.Create(StateManager: TGameStateManager;
+                                        Logger: TActionLogger;
+                                        RandEngine: TRandomizationEngine);
+begin
+  inherited Create;
+  FStateManager := StateManager;
+  FLogger := Logger;
+  FRandEngine := RandEngine;
+
+  FCurrentAttention := asNormal;
+  FSessionStart := Now;
+  FLastAttentionChange := Now;
+  FLastCameraMove := Now;
+
+  FLogger.Info('AttentionSimulator initialized');
+end;
+
+destructor TAttentionSimulator.Destroy;
+begin
+  FLogger.Info('AttentionSimulator destroyed');
+  inherited;
+end;
+
+procedure TAttentionSimulator.UpdateAttentionState;
+var
+  SessionMinutes: Double;
+  TransitionChance: Double;
+begin
+  SessionMinutes := (Now - FSessionStart) * 24 * 60;
+
+  // Attention degrades over time
+  if SessionMinutes < 30 then
+    TransitionChance := 0.05
+  else if SessionMinutes < 60 then
+    TransitionChance := 0.10
+  else if SessionMinutes < 120 then
+    TransitionChance := 0.15
+  else
+    TransitionChance := 0.25;
+
+  if FRandEngine.ShouldDoAction(TransitionChance) then
+  begin
+    case FCurrentAttention of
+      asFullyFocused:
+        FCurrentAttention := asNormal;
+
+      asNormal:
+        begin
+          if FRandEngine.ShouldDoAction(0.7) then
+            FCurrentAttention := asDistracted
+          else
+            FCurrentAttention := asFullyFocused;
+        end;
+
+      asDistracted:
+        begin
+          if FRandEngine.ShouldDoAction(0.5) then
+            FCurrentAttention := asZonedOut
+          else
+            FCurrentAttention := asNormal;
+        end;
+
+      asZonedOut:
+        FCurrentAttention := asDistracted;
+    end;
+
+    FLogger.Debug(Format('Attention state changed to: %d', [Ord(FCurrentAttention)]));
+    FLastAttentionChange := Now;
+    FStateManager.SetInt('AttentionState', Ord(FCurrentAttention));
+  end;
+end;
+
+function TAttentionSimulator.GetAttentionMultiplier: Double;
+begin
+  case FCurrentAttention of
+    asFullyFocused: Result := 0.8;  // 20% faster
+    asNormal: Result := 1.0;        // Normal speed
+    asDistracted: Result := 1.3;    // 30% slower
+    asZonedOut: Result := 1.8;      // 80% slower
+  else
+    Result := 1.0;
+  end;
+end;
+
+procedure TAttentionSimulator.SimulateAttentionSpan;
+begin
+  UpdateAttentionState;
+
+  case FCurrentAttention of
+    asFullyFocused:
+      FLogger.Debug('Player fully focused');
+
+    asNormal:
+      begin
+        if FRandEngine.ShouldDoAction(0.1) then
+          RandomCameraMovement;
+      end;
+
+    asDistracted:
+      begin
+        FLogger.Debug('Player distracted');
+        if FRandEngine.ShouldDoAction(0.3) then
+          SimulateDistraction;
+      end;
+
+    asZonedOut:
+      begin
+        FLogger.Warning('Player zoned out');
+        SimulateZoneOut;
+      end;
+  end;
+end;
+
+function TAttentionSimulator.GetCurrentAttention: TAttentionState;
+begin
+  Result := FCurrentAttention;
+end;
+
+function TAttentionSimulator.GetReactionTimeMS: Integer;
+var
+  BaseReaction: Integer;
+begin
+  BaseReaction := 200; // Base human reaction time
+  Result := Round(BaseReaction * GetAttentionMultiplier);
+  Result := FRandEngine.RandomDeviation(Result, 0.2);
+end;
+
+procedure TAttentionSimulator.RandomCameraMovement;
+var
+  TimeSinceLastMove: Int64;
+  Direction: Integer;
+  Duration: Integer;
+begin
+  TimeSinceLastMove := MilliSecondsBetween(Now, FLastCameraMove);
+
+  if TimeSinceLastMove < 5000 then
+    Exit;
+
+  FLogger.Debug('Random camera movement');
+
+  Direction := Random(0, 4);
+  Duration := FRandEngine.HumanSleep(200, 800);
+
+  case Direction of
+    0: // Left
+      begin
+        KeyDown(VK_LEFT);
+        Sleep(Duration);
+        KeyUp(VK_LEFT);
+      end;
+
+    1: // Right
+      begin
+        KeyDown(VK_RIGHT);
+        Sleep(Duration);
+        KeyUp(VK_RIGHT);
+      end;
+
+    2: // Up
+      begin
+        KeyDown(VK_UP);
+        Sleep(Duration);
+        KeyUp(VK_UP);
+      end;
+
+    3: // Down
+      begin
+        KeyDown(VK_DOWN);
+        Sleep(Duration);
+        KeyUp(VK_DOWN);
+      end;
+  end;
+
+  FLastCameraMove := Now;
+end;
+
+procedure TAttentionSimulator.LookAroundIdle;
+begin
+  FLogger.Debug('Looking around (idle)');
+
+  // Pan camera left
+  KeyDown(VK_LEFT);
+  Sleep(FRandEngine.HumanSleep(400, 800));
+  KeyUp(VK_LEFT);
+
+  Sleep(FRandEngine.HumanSleep(300, 700));
+
+  // Pan camera right
+  KeyDown(VK_RIGHT);
+  Sleep(FRandEngine.HumanSleep(400, 800));
+  KeyUp(VK_RIGHT);
+
+  FLastCameraMove := Now;
+end;
+
+procedure TAttentionSimulator.ZoomCamera;
+begin
+  FLogger.Debug('Zooming camera');
+
+  // Scroll up or down
+  if FRandEngine.ShouldDoAction(0.5) then
+  begin
+    // Zoom in (scroll up)
+    // Mouse wheel simulation would go here
+  end
+  else
+  begin
+    // Zoom out (scroll down)
+    // Mouse wheel simulation would go here
+  end;
+
+  Sleep(FRandEngine.HumanSleep(200, 500));
+end;
+
+procedure TAttentionSimulator.RotateCamera(Degrees: Integer);
+var
+  Steps, i: Integer;
+  KeyToUse: Integer;
+begin
+  FLogger.Debug(Format('Rotating camera %d degrees', [Degrees]));
+
+  if Degrees > 0 then
+    KeyToUse := VK_RIGHT
+  else
+    KeyToUse := VK_LEFT;
+
+  Steps := Abs(Degrees) div 10;
+
+  for i := 1 to Steps do
+  begin
+    KeyDown(KeyToUse);
+    Sleep(FRandEngine.HumanSleep(50, 100));
+    KeyUp(KeyToUse);
+    Sleep(FRandEngine.MicroPause);
+  end;
+
+  FLastCameraMove := Now;
+end;
+
+procedure TAttentionSimulator.RandomTabSwitch;
+var
+  TabChoice: Integer;
+begin
+  TabChoice := Random(0, 4);
+
+  FLogger.Debug(Format('Random tab switch: %d', [TabChoice]));
+
+  case TabChoice of
+    0: CheckStats;
+    1: CheckQuests;
+    2: ReadChat;
+    3: HumanPressKey(VK_F2); // Equipment tab
+  end;
+
+  Sleep(FRandEngine.HumanSleep(500, 2000));
+
+  // Return to inventory
+  HumanPressKey(VK_ESCAPE);
+end;
+
+procedure TAttentionSimulator.CheckStats;
+begin
+  FLogger.Debug('Checking stats');
+  HumanPressKey(VK_F1);
+  Sleep(FRandEngine.HumanSleep(800, 2500));
+  HumanPressKey(VK_ESCAPE);
+end;
+
+procedure TAttentionSimulator.CheckQuests;
+begin
+  FLogger.Debug('Checking quests');
+  HumanPressKey(VK_F3);
+  Sleep(FRandEngine.HumanSleep(1000, 3000));
+  HumanPressKey(VK_ESCAPE);
+end;
+
+procedure TAttentionSimulator.ReadChat;
+begin
+  FLogger.Debug('Reading chat');
+
+  // Move mouse to chat area
+  MoveMouseHuman(
+    200 + Random(-50, 50),
+    900 + Random(-30, 30)
+  );
+
+  Sleep(FRandEngine.HumanSleep(1500, 4000));
+end;
+
+procedure TAttentionSimulator.SimulateDistraction;
+begin
+  FLogger.Info('Simulating distraction...');
+
+  case Random(0, 3) of
+    0: LookAroundIdle;
+    1: RandomTabSwitch;
+    2: ReadChat;
+  end;
+
+  Sleep(FRandEngine.HumanSleep(1000, 3000));
+end;
+
+procedure TAttentionSimulator.SimulateZoneOut;
+var
+  ZoneOutDuration: Integer;
+begin
+  ZoneOutDuration := FRandEngine.HumanSleep(5000, 15000);
+
+  FLogger.Warning(Format('Simulating zone-out for %d ms', [ZoneOutDuration]));
+
+  // Do nothing, just idle
+  Sleep(ZoneOutDuration);
+
+  // Sudden "wake up" action
+  RandomCameraMovement;
+  Sleep(FRandEngine.HumanSleep(500, 1000));
+
+  RecoverAttention;
+end;
+
+procedure TAttentionSimulator.RecoverAttention;
+begin
+  FLogger.Info('Recovering attention');
+  FCurrentAttention := asNormal;
+  FStateManager.SetInt('AttentionState', Ord(FCurrentAttention));
+end;
+
+function TAttentionSimulator.ModifyActionDelay(BaseDelayMS: Integer): Integer;
+var
+  Multiplier: Double;
+begin
+  Multiplier := GetAttentionMultiplier;
+  Result := Round(BaseDelayMS * Multiplier);
+
+  // Add some randomness
+  Result := FRandEngine.RandomDeviation(Result, 0.1);
+end;
+
+procedure TAttentionSimulator.SimulateWhileWaiting(WaitTimeMS: Integer);
+var
+  ElapsedMS: Int64;
+  StartTime: TDateTime;
+  NextAction: TDateTime;
+begin
+  StartTime := Now;
+  NextAction := IncMilliSecond(Now, FRandEngine.HumanSleep(2000, 5000));
+
+  FLogger.Debug(Format('Simulating attention during %d ms wait', [WaitTimeMS]));
+
+  while True do
+  begin
+    ElapsedMS := MilliSecondsBetween(Now, StartTime);
+
+    if ElapsedMS >= WaitTimeMS then
+      Break;
+
+    if Now >= NextAction then
+    begin
+      SimulateAttentionSpan;
+      NextAction := IncMilliSecond(Now, FRandEngine.HumanSleep(3000, 8000));
+    end;
+
+    Sleep(200);
+  end;
+end;
+
+end.
+
+unit BankingHandler;
+
+interface
+
+uses
+  SysUtils, Classes, Types, Graphics, VisionDetector, ClientRegion, StateManager,
+  ActionLogger, RandomizationEngine, HumanMouse, HumanKeyboard;
+
+type
+  TBankingHandler = class
+  private
+    FVisionDetector: TVisionDetector;
+    FStateManager: TGameStateManager;
+    FLogger: TActionLogger;
+    FRandEngine: TRandomizationEngine;
+
+    // Bank templates
+    FTemplateDepositAll: TBitmap;
+    FTemplateDeposit1: TBitmap;
+    FTemplateDeposit5: TBitmap;
+    FTemplateDeposit10: TBitmap;
+    FTemplateDepositX: TBitmap;
+    FTemplateDepositAllItems: TBitmap;
+    FTemplateDepositWornItems: TBitmap;
+
+    FTemplateWithdrawAll: TBitmap;
+    FTemplateWithdraw1: TBitmap;
+    FTemplateWithdraw5: TBitmap;
+    FTemplateWithdraw10: TBitmap;
+    FTemplateWithdrawX: TBitmap;
+    FTemplateXButton: TBitmap;
+
+    // Track previous X value for smart handling
+    FLastXValue: Integer;
+
+    // Internal helpers
+    function FindItemInBank(ItemTemplate: TBitmap; BankRegion: TRect): TPoint;
+    procedure RightClickItemAt(Pos: TPoint);
+    procedure ClickTemplateInRegion(Template: TBitmap; Region: TRect);
+    procedure HandleXAmount(XValue: Integer; ItemPos: TPoint; IsDeposit: Boolean);
+
+  public
+    constructor Create(VisionDetector: TVisionDetector;
+                       StateManager: TGameStateManager;
+                       Logger: TActionLogger;
+                       RandEngine: TRandomizationEngine);
+    destructor Destroy; override;
+
+    // Deposit functions
+    procedure DepositAll(ItemTemplate: TBitmap; BankRegion: TRect);
+    procedure Deposit1(ItemTemplate: TBitmap; BankRegion: TRect);
+    procedure Deposit5(ItemTemplate: TBitmap; BankRegion: TRect);
+    procedure Deposit10(ItemTemplate: TBitmap; BankRegion: TRect);
+    procedure DepositX(ItemTemplate: TBitmap; BankRegion: TRect; XValue: Integer);
+    procedure DepositAllItems(BankRegion: TRect);
+    procedure DepositWornItems(BankRegion: TRect);
+
+    // Withdraw functions
+    procedure WithdrawAll(ItemTemplate: TBitmap; BankRegion: TRect);
+    procedure Withdraw1(ItemTemplate: TBitmap; BankRegion: TRect);
+    procedure Withdraw5(ItemTemplate: TBitmap; BankRegion: TRect);
+    procedure Withdraw10(ItemTemplate: TBitmap; BankRegion: TRect);
+    procedure WithdrawX(ItemTemplate: TBitmap; BankRegion: TRect; XValue: Integer);
+
+    // Utility
+    procedure LoadTemplates(const TemplatePath: String);
+  end;
+
+implementation
+
+uses
+  Math, Windows;
+
+{ TBankingHandler }
+
+constructor TBankingHandler.Create(VisionDetector: TVisionDetector;
+                                   StateManager: TGameStateManager;
+                                   Logger: TActionLogger;
+                                   RandEngine: TRandomizationEngine);
+begin
+  inherited Create;
+  FVisionDetector := VisionDetector;
+  FStateManager := StateManager;
+  FLogger := Logger;
+  FRandEngine := RandEngine;
+
+  FLastXValue := -1;
+end;
+
+destructor TBankingHandler.Destroy;
+begin
+  FreeAndNil(FTemplateDepositAll);
+  FreeAndNil(FTemplateDeposit1);
+  FreeAndNil(FTemplateDeposit5);
+  FreeAndNil(FTemplateDeposit10);
+  FreeAndNil(FTemplateDepositX);
+  FreeAndNil(FTemplateDepositAllItems);
+  FreeAndNil(FTemplateDepositWornItems);
+
+  FreeAndNil(FTemplateWithdrawAll);
+  FreeAndNil(FTemplateWithdraw1);
+  FreeAndNil(FTemplateWithdraw5);
+  FreeAndNil(FTemplateWithdraw10);
+  FreeAndNil(FTemplateWithdrawX);
+  FreeAndNil(FTemplateXButton);
+
+  inherited;
+end;
+
+// ----------------------
+// Load templates
+// ----------------------
+procedure TBankingHandler.LoadTemplates(const TemplatePath: String);
+begin
+  FTemplateDepositAll := LoadBitmapFromFile(TemplatePath + '/deposit_all.png');
+  FTemplateDeposit1 := LoadBitmapFromFile(TemplatePath + '/deposit_1.png');
+  FTemplateDeposit5 := LoadBitmapFromFile(TemplatePath + '/deposit_5.png');
+  FTemplateDeposit10 := LoadBitmapFromFile(TemplatePath + '/deposit_10.png');
+  FTemplateDepositX := LoadBitmapFromFile(TemplatePath + '/deposit_x.png');
+  FTemplateDepositAllItems := LoadBitmapFromFile(TemplatePath + '/deposit_all_items.png');
+  FTemplateDepositWornItems := LoadBitmapFromFile(TemplatePath + '/deposit_worn_items.png');
+
+  FTemplateWithdrawAll := LoadBitmapFromFile(TemplatePath + '/withdraw_all.png');
+  FTemplateWithdraw1 := LoadBitmapFromFile(TemplatePath + '/withdraw_1.png');
+  FTemplateWithdraw5 := LoadBitmapFromFile(TemplatePath + '/withdraw_5.png');
+  FTemplateWithdraw10 := LoadBitmapFromFile(TemplatePath + '/withdraw_10.png');
+  FTemplateWithdrawX := LoadBitmapFromFile(TemplatePath + '/withdraw_x.png');
+  FTemplateXButton := LoadBitmapFromFile(TemplatePath + '/x_button.png');
+end;
+
+// ----------------------
+// Template helpers
+// ----------------------
+function TBankingHandler.FindItemInBank(ItemTemplate: TBitmap; BankRegion: TRect): TPoint;
+var
+  Matches: TRectArray;
+begin
+  Matches := FVisionDetector.FindTemplateRectsInRegion(ItemTemplate, BankRegion, 10);
+  if Length(Matches) = 0 then
+    raise Exception.Create('Item not found in bank');
+
+  Result := Point(Matches[0].Left + (ItemTemplate.Width div 2),
+                  Matches[0].Top + (ItemTemplate.Height div 2));
+end;
+
+procedure TBankingHandler.RightClickItemAt(Pos: TPoint);
+begin
+  HumanRightClick(Pos.X, Pos.Y);
+  Sleep(FRandEngine.HumanSleep(100,200));
+end;
+
+procedure TBankingHandler.ClickTemplateInRegion(Template: TBitmap; Region: TRect);
+var
+  Matches: TRectArray;
+  ClickPos: TPoint;
+begin
+  Matches := FVisionDetector.FindTemplateRectsInRegion(Template, Region, 10);
+  if Length(Matches) = 0 then
+    raise Exception.Create('Template not found in region');
+
+  ClickPos := Point(Matches[0].Left + (Template.Width div 2),
+                    Matches[0].Top + (Template.Height div 2));
+  HumanClick(ClickPos.X, ClickPos.Y);
+  Sleep(FRandEngine.HumanSleep(50,150));
+end;
+
+procedure TBankingHandler.HandleXAmount(XValue: Integer; ItemPos: TPoint; IsDeposit: Boolean);
+begin
+  if FLastXValue = XValue then
+  begin
+    HumanClick(ItemPos.X, ItemPos.Y - FTemplateXButton.Height);
+    Sleep(FRandEngine.HumanSleep(80,150));
+  end
+  else
+  begin
+    HumanTypeTextFast(IntToStr(XValue));
+    HumanPressEnter();
+    Sleep(FRandEngine.HumanSleep(80,150));
+    FLastXValue := XValue;
+  end;
+end;
+
+// ----------------------
+// Deposit functions
+// ----------------------
+procedure TBankingHandler.DepositAll(ItemTemplate: TBitmap; BankRegion: TRect);
+var Pos: TPoint;
+begin
+  Pos := FindItemInBank(ItemTemplate, BankRegion);
+  RightClickItemAt(Pos);
+  ClickTemplateInRegion(FTemplateDepositAll, BankRegion);
+end;
+
+procedure TBankingHandler.Deposit1(ItemTemplate: TBitmap; BankRegion: TRect);
+var Pos: TPoint;
+begin
+  Pos := FindItemInBank(ItemTemplate, BankRegion);
+  RightClickItemAt(Pos);
+  ClickTemplateInRegion(FTemplateDeposit1, BankRegion);
+end;
+
+procedure TBankingHandler.Deposit5(ItemTemplate: TBitmap; BankRegion: TRect);
+var Pos: TPoint;
+begin
+  Pos := FindItemInBank(ItemTemplate, BankRegion);
+  RightClickItemAt(Pos);
+  ClickTemplateInRegion(FTemplateDeposit5, BankRegion);
+end;
+
+procedure TBankingHandler.Deposit10(ItemTemplate: TBitmap; BankRegion: TRect);
+var Pos: TPoint;
+begin
+  Pos := FindItemInBank(ItemTemplate, BankRegion);
+  RightClickItemAt(Pos);
+  ClickTemplateInRegion(FTemplateDeposit10, BankRegion);
+end;
+
+procedure TBankingHandler.DepositX(ItemTemplate: TBitmap; BankRegion: TRect; XValue: Integer);
+var Pos: TPoint;
+begin
+  Pos := FindItemInBank(ItemTemplate, BankRegion);
+  RightClickItemAt(Pos);
+  ClickTemplateInRegion(FTemplateDepositX, BankRegion);
+  HandleXAmount(XValue, Pos, True);
+end;
+
+procedure TBankingHandler.DepositAllItems(BankRegion: TRect);
+begin
+  ClickTemplateInRegion(FTemplateDepositAllItems, BankRegion);
+end;
+
+procedure TBankingHandler.DepositWornItems(BankRegion: TRect);
+begin
+  ClickTemplateInRegion(FTemplateDepositWornItems, BankRegion);
+end;
+
+// ----------------------
+// Withdraw functions
+// ----------------------
+procedure TBankingHandler.WithdrawAll(ItemTemplate: TBitmap; BankRegion: TRect);
+var Pos: TPoint;
+begin
+  Pos := FindItemInBank(ItemTemplate, BankRegion);
+  RightClickItemAt(Pos);
+  ClickTemplateInRegion(FTemplateWithdrawAll, BankRegion);
+end;
+
+procedure TBankingHandler.Withdraw1(ItemTemplate: TBitmap; BankRegion: TRect);
+var Pos: TPoint;
+begin
+  Pos := FindItemInBank(ItemTemplate, BankRegion);
+  RightClickItemAt(Pos);
+  ClickTemplateInRegion(FTemplateWithdraw1, BankRegion);
+end;
+
+procedure TBankingHandler.Withdraw5(ItemTemplate: TBitmap; BankRegion: TRect);
+var Pos: TPoint;
+begin
+  Pos := FindItemInBank(ItemTemplate, BankRegion);
+  RightClickItemAt(Pos);
+  ClickTemplateInRegion(FTemplateWithdraw5, BankRegion);
+end;
+
+procedure TBankingHandler.Withdraw10(ItemTemplate: TBitmap; BankRegion: TRect);
+var Pos: TPoint;
+begin
+  Pos := FindItemInBank(ItemTemplate, BankRegion);
+  RightClickItemAt(Pos);
+  ClickTemplateInRegion(FTemplateWithdraw10, BankRegion);
+end;
+
+procedure TBankingHandler.WithdrawX(ItemTemplate: TBitmap; BankRegion: TRect; XValue: Integer);
+var Pos: TPoint;
+begin
+  Pos := FindItemInBank(ItemTemplate, BankRegion);
+  RightClickItemAt(Pos);
+  ClickTemplateInRegion(FTemplateWithdrawX, BankRegion);
+  HandleXAmount(XValue, Pos, False);
+end;
+
+end.
+
+
+// break_scheduler.simba
+
+unit BreakScheduler;
+
+interface
+
+uses
+  SysUtils, Classes, StateManager, ActionLogger, RandomizationEngine;
+
+type
+  TBreakType = (btMicro, btShort, btMedium, btLong, btMeal, btRandom);
+
+  TBreakConfig = record
+    BreakType: TBreakType;
+    MinDurationMS: Integer;
+    MaxDurationMS: Integer;
+    TriggerChance: Double;  // 0.0 to 1.0
+    MinTimeBetweenMS: Integer;
+  end;
+
+  TBreakEvent = record
+    BreakType: TBreakType;
+    StartTime: TDateTime;
+    DurationMS: Integer;
+    Reason: String;
+  end;
+
+  TBreakScheduler = class
+  private
+    FStateManager: TGameStateManager;
+    FLogger: TActionLogger;
+    FRandEngine: TRandomizationEngine;
+
+    FSessionStart: TDateTime;
+    FLastBreakTime: TDateTime;
+    FTotalBreakTime: Int64;
+    FBreakHistory: TList<TBreakEvent>;
+
+    FMicroBreakConfig: TBreakConfig;
+    FShortBreakConfig: TBreakConfig;
+    FMediumBreakConfig: TBreakConfig;
+    FLongBreakConfig: TBreakConfig;
+    FMealBreakConfig: TBreakConfig;
+
+    FEnableScheduler: Boolean;
+    FMaxSessionDurationMS: Integer;
+    FCurrentBreak: TBreakEvent;
+    FOnBreak: Boolean;
+
+    function ShouldTakeBreak(const Config: TBreakConfig): Boolean;
+    function CalculateBreakDuration(const Config: TBreakConfig): Integer;
+    procedure LogBreakEvent(const Event: TBreakEvent);
+  public
+    constructor Create(StateManager: TGameStateManager;
+                       Logger: TActionLogger;
+                       RandEngine: TRandomizationEngine);
+    destructor Destroy; override;
+
+    // Break execution
+    procedure TakeBreak(BreakType: TBreakType; CustomDurationMS: Integer = 0);
+    procedure TakeMicroBreak;
+    procedure TakeShortBreak;
+    procedure TakeMediumBreak;
+    procedure TakeLongBreak;
+    procedure TakeMealBreak;
+
+    // Automatic break checking
+    function CheckAndTakeBreak: Boolean;
+    function ShouldTakeAnyBreak: Boolean;
+
+    // Configuration
+    procedure ConfigureBreak(BreakType: TBreakType; MinDurationMS, MaxDurationMS: Integer;
+                             TriggerChance: Double; MinTimeBetweenMS: Integer);
+    procedure SetMaxSessionDuration(DurationMS: Integer);
+    procedure EnableScheduler(Enable: Boolean);
+
+    // Queries
+    function IsOnBreak: Boolean;
+    function GetTimeSinceLastBreak: Int64;
+    function GetSessionDuration: Int64;
+    function GetTotalBreakTime: Int64;
+    function GetBreakEfficiency: Double; // Work time / total time
+    function GetBreakHistory: TList<TBreakEvent>;
+
+    // Advanced features
+    function PredictNextBreak: TDateTime;
+    procedure SimulateHumanFatigue; // Increases break frequency over time
+
+    // Statistics
+    procedure SaveBreakReport(const FileName: String);
+  end;
+
+implementation
+
+uses
+  DateUtils, Math;
+
+{ TBreakScheduler }
+
+constructor TBreakScheduler.Create(StateManager: TGameStateManager;
+                                    Logger: TActionLogger;
+                                    RandEngine: TRandomizationEngine);
+begin
+  inherited Create;
+  FStateManager := StateManager;
+  FLogger := Logger;
+  FRandEngine := RandEngine;
+
+  FSessionStart := Now;
+  FLastBreakTime := 0;
+  FTotalBreakTime := 0;
+  FBreakHistory := TList<TBreakEvent>.Create;
+  FOnBreak := False;
+  FEnableScheduler := True;
+  FMaxSessionDurationMS := 14400000; // 4 hours default
+
+  // Default configurations (very human-like patterns)
+
+  // Micro breaks: 10-30s, 5% chance, min 5 min between
+  FMicroBreakConfig.BreakType := btMicro;
+  FMicroBreakConfig.MinDurationMS := 10000;
+  FMicroBreakConfig.MaxDurationMS := 30000;
+  FMicroBreakConfig.TriggerChance := 0.05;
+  FMicroBreakConfig.MinTimeBetweenMS := 300000; // 5 minutes
+
+  // Short breaks: 1-3 min, 3% chance, min 15 min between
+  FShortBreakConfig.BreakType := btShort;
+  FShortBreakConfig.MinDurationMS := 60000;
+  FShortBreakConfig.MaxDurationMS := 180000;
+  FShortBreakConfig.TriggerChance := 0.03;
+  FShortBreakConfig.MinTimeBetweenMS := 900000; // 15 minutes
+
+  // Medium breaks: 5-10 min, 2% chance, min 45 min between
+  FMediumBreakConfig.BreakType := btMedium;
+  FMediumBreakConfig.MinDurationMS := 300000;
+  FMediumBreakConfig.MaxDurationMS := 600000;
+  FMediumBreakConfig.TriggerChance := 0.02;
+  FMediumBreakConfig.MinTimeBetweenMS := 2700000; // 45 minutes
+
+  // Long breaks: 15-30 min, 1% chance, min 2 hours between
+  FLongBreakConfig.BreakType := btLong;
+  FLongBreakConfig.MinDurationMS := 900000;
+  FLongBreakConfig.MaxDurationMS := 1800000;
+  FLongBreakConfig.TriggerChance := 0.01;
+  FLongBreakConfig.MinTimeBetweenMS := 7200000; // 2 hours
+
+  // Meal breaks: 30-60 min, triggered manually or by session duration
+  FMealBreakConfig.BreakType := btMeal;
+  FMealBreakConfig.MinDurationMS := 1800000;
+  FMealBreakConfig.MaxDurationMS := 3600000;
+  FMealBreakConfig.TriggerChance := 0.0;
+  FMealBreakConfig.MinTimeBetweenMS := 10800000; // 3 hours
+
+  FLogger.Info('BreakScheduler initialized with human-like patterns');
+end;
+
+destructor TBreakScheduler.Destroy;
+begin
+  FBreakHistory.Free;
+  FLogger.Info(Format('BreakScheduler destroyed - Total break time: %d ms', [FTotalBreakTime]));
+  inherited;
+end;
+
+function TBreakScheduler.ShouldTakeBreak(const Config: TBreakConfig): Boolean;
+var
+  TimeSinceLastBreak: Int64;
+  FatigueMultiplier: Double;
+begin
+  Result := False;
+
+  if not FEnableScheduler then
+    Exit;
+
+  TimeSinceLastBreak := GetTimeSinceLastBreak;
+
+  // Must wait minimum time between breaks
+  if (TimeSinceLastBreak >= 0) and (TimeSinceLastBreak < Config.MinTimeBetweenMS) then
+    Exit;
+
+  // Fatigue increases break chance
+  FatigueMultiplier := 1.0 + (FRandEngine.GetFatigueLevel * 0.5);
+
+  Result := FRandEngine.ShouldDoAction(Config.TriggerChance * FatigueMultiplier);
+end;
+
+function TBreakScheduler.CalculateBreakDuration(const Config: TBreakConfig): Integer;
+begin
+  Result := FRandEngine.HumanSleep(Config.MinDurationMS, Config.MaxDurationMS);
+end;
+
+procedure TBreakScheduler.LogBreakEvent(const Event: TBreakEvent);
+var
+  BreakTypeName: String;
+begin
+  case Event.BreakType of
+    btMicro: BreakTypeName := 'MICRO';
+    btShort: BreakTypeName := 'SHORT';
+    btMedium: BreakTypeName := 'MEDIUM';
+    btLong: BreakTypeName := 'LONG';
+    btMeal: BreakTypeName := 'MEAL';
+    btRandom: BreakTypeName := 'RANDOM';
+  end;
+
+  FLogger.Info(Format('═══ BREAK STARTED: %s (%d ms) - %s ═══',
+    [BreakTypeName, Event.DurationMS, Event.Reason]));
+
+  FBreakHistory.Add(Event);
+end;
+
+procedure TBreakScheduler.TakeBreak(BreakType: TBreakType; CustomDurationMS: Integer);
+var
+  Config: TBreakConfig;
+  Event: TBreakEvent;
+  DurationSec: Integer;
+begin
+  // Determine config
+  case BreakType of
+    btMicro: Config := FMicroBreakConfig;
+    btShort: Config := FShortBreakConfig;
+    btMedium: Config := FMediumBreakConfig;
+    btLong: Config := FLongBreakConfig;
+    btMeal: Config := FMealBreakConfig;
+  else
+    Config := FShortBreakConfig;
+  end;
+
+  // Set up event
+  Event.BreakType := BreakType;
+  Event.StartTime := Now;
+
+  if CustomDurationMS > 0 then
+    Event.DurationMS := CustomDurationMS
+  else
+    Event.DurationMS := CalculateBreakDuration(Config);
+
+  Event.Reason := 'Scheduled break';
+
+  FCurrentBreak := Event;
+  FOnBreak := True;
+
+  LogBreakEvent(Event);
+  FStateManager.SetBool('OnBreak', True);
+  FStateManager.SetString('BreakType', IntToStr(Ord(BreakType)));
+
+  // Execute break
+  DurationSec := Event.DurationMS div 1000;
+  FLogger.Info(Format('Taking %d second break...', [DurationSec]));
+
+  Sleep(Event.DurationMS);
+
+  // Break complete
+  FOnBreak := False;
+  FLastBreakTime := Now;
+  FTotalBreakTime := FTotalBreakTime + Event.DurationMS;
+
+  FStateManager.SetBool('OnBreak', False);
+  FLogger.Info('═══ BREAK ENDED ═══');
+
+  // Reduce fatigue after break
+  FRandEngine.ResetFatigue;
+end;
+
+procedure TBreakScheduler.TakeMicroBreak;
+begin
+  TakeBreak(btMicro, 0);
+end;
+
+procedure TBreakScheduler.TakeShortBreak;
+begin
+  TakeBreak(btShort, 0);
+end;
+
+procedure TBreakScheduler.TakeMediumBreak;
+begin
+  TakeBreak(btMedium, 0);
+end;
+
+procedure TBreakScheduler.TakeLongBreak;
+begin
+  TakeBreak(btLong, 0);
+end;
+
+procedure TBreakScheduler.TakeMealBreak;
+begin
+  TakeBreak(btMeal, 0);
+end;
+
+function TBreakScheduler.CheckAndTakeBreak: Boolean;
+begin
+  Result := False;
+
+  if not FEnableScheduler then
+    Exit;
+
+  // Check session duration limit
+  if GetSessionDuration >= FMaxSessionDurationMS then
+  begin
+    FLogger.Warning('Max session duration reached - forcing long break');
+    TakeLongBreak;
+    Result := True;
+    Exit;
+  end;
+
+  // Check break triggers in priority order
+  if ShouldTakeBreak(FLongBreakConfig) then
+  begin
+    TakeLongBreak;
+    Result := True;
+  end
+  else if ShouldTakeBreak(FMediumBreakConfig) then
+  begin
+    TakeMediumBreak;
+    Result := True;
+  end
+  else if ShouldTakeBreak(FShortBreakConfig) then
+  begin
+    TakeShortBreak;
+    Result := True;
+  end
+  else if ShouldTakeBreak(FMicroBreakConfig) then
+  begin
+    TakeMicroBreak;
+    Result := True;
+  end;
+end;
+
+function TBreakScheduler.ShouldTakeAnyBreak: Boolean;
+begin
+  Result := ShouldTakeBreak(FMicroBreakConfig) or
+            ShouldTakeBreak(FShortBreakConfig) or
+            ShouldTakeBreak(FMediumBreakConfig) or
+            ShouldTakeBreak(FLongBreakConfig) or
+            (GetSessionDuration >= FMaxSessionDurationMS);
+end;
+
+procedure TBreakScheduler.ConfigureBreak(BreakType: TBreakType; MinDurationMS, MaxDurationMS: Integer;
+                                          TriggerChance: Double; MinTimeBetweenMS: Integer);
+var
+  Config: ^TBreakConfig;
+begin
+  case BreakType of
+    btMicro: Config := @FMicroBreakConfig;
+    btShort: Config := @FShortBreakConfig;
+    btMedium: Config := @FMediumBreakConfig;
+    btLong: Config := @FLongBreakConfig;
+    btMeal: Config := @FMealBreakConfig;
+  else
+    Exit;
+  end;
+
+  Config^.MinDurationMS := MinDurationMS;
+  Config^.MaxDurationMS := MaxDurationMS;
+  Config^.TriggerChance := TriggerChance;
+  Config^.MinTimeBetweenMS := MinTimeBetweenMS;
+
+  FLogger.Debug(Format('Configured %d break type', [Ord(BreakType)]));
+end;
+
+procedure TBreakScheduler.SetMaxSessionDuration(DurationMS: Integer);
+begin
+  FMaxSessionDurationMS := DurationMS;
+  FLogger.Info(Format('Max session duration set to %d ms', [DurationMS]));
+end;
+
+procedure TBreakScheduler.EnableScheduler(Enable: Boolean);
+begin
+  FEnableScheduler := Enable;
+  FLogger.Info(Format('Break scheduler %s', [IfThen(Enable, 'enabled', 'disabled')]));
+end;
+
+function TBreakScheduler.IsOnBreak: Boolean;
+begin
+  Result := FOnBreak;
+end;
+
+function TBreakScheduler.GetTimeSinceLastBreak: Int64;
+begin
+  if FLastBreakTime = 0 then
+    Result := -1
+  else
+    Result := MilliSecondsBetween(Now, FLastBreakTime);
+end;
+
+function TBreakScheduler.GetSessionDuration: Int64;
+begin
+  Result := MilliSecondsBetween(Now, FSessionStart);
+end;
+
+function TBreakScheduler.GetTotalBreakTime: Int64;
+begin
+  Result := FTotalBreakTime;
+end;
+
+function TBreakScheduler.GetBreakEfficiency: Double;
+var
+  TotalTime, WorkTime: Int64;
+begin
+  TotalTime := GetSessionDuration;
+  WorkTime := TotalTime - FTotalBreakTime;
+
+  if TotalTime > 0 then
+    Result := (WorkTime / TotalTime) * 100.0
+  else
+    Result := 0.0;
+end;
+
+function TBreakScheduler.GetBreakHistory: TList<TBreakEvent>;
+begin
+  Result := FBreakHistory;
+end;
+
+function TBreakScheduler.PredictNextBreak: TDateTime;
+var
+  TimeSinceLastBreak: Int64;
+  TimeToNextBreak: Int64;
+begin
+  TimeSinceLastBreak := GetTimeSinceLastBreak;
+
+  // Predict based on short break pattern
+  if TimeSinceLastBreak >= 0 then
+    TimeToNextBreak := FShortBreakConfig.MinTimeBetweenMS - TimeSinceLastBreak
+  else
+    TimeToNextBreak := FShortBreakConfig.MinTimeBetweenMS;
+
+  if TimeToNextBreak < 0 then
+    TimeToNextBreak := 0;
+
+  Result := IncMilliSecond(Now, TimeToNextBreak);
+end;
+
+procedure TBreakScheduler.SimulateHumanFatigue;
+var
+  SessionHours: Double;
+  FatigueIncrease: Double;
+begin
+  SessionHours := GetSessionDuration / 3600000.0; // Convert to hours
+
+  // Increase fatigue ~5% per hour
+  FatigueIncrease := SessionHours * 0.05;
+  FRandEngine.IncreaseFatigue(FatigueIncrease);
+
+  FLogger.Debug(Format('Fatigue simulated: %.2f (session: %.1fh)',
+    [FRandEngine.GetFatigueLevel, SessionHours]));
+end;
+
+procedure TBreakScheduler.SaveBreakReport(const FileName: String);
+var
+  Report: TStringList;
+  i: Integer;
+  Event: TBreakEvent;
+  BreakTypeName: String;
+begin
+  Report := TStringList.Create;
+  try
+    Report.Add('═══════════════════════════════════════════════════════════');
+    Report.Add(Format('Break Report - Session: %s', [FormatDateTime('yyyy-mm-dd hh:nn:ss', FSessionStart)]));
+    Report.Add('═══════════════════════════════════════════════════════════');
+    Report.Add(Format('Total Session Time: %.1f hours', [GetSessionDuration / 3600000.0]));
+    Report.Add(Format('Total Break Time: %.1f minutes', [FTotalBreakTime / 60000.0]));
+    Report.Add(Format('Work Efficiency: %.1f%%', [GetBreakEfficiency]));
+    Report.Add(Format('Total Breaks Taken: %d', [FBreakHistory.Count]));
+    Report.Add('═══════════════════════════════════════════════════════════');
+    Report.Add('Break History:');
+
+    for i := 0 to FBreakHistory.Count - 1 do
+    begin
+      Event := FBreakHistory[i];
+
+      case Event.BreakType of
+        btMicro: BreakTypeName := 'MICRO';
+        btShort: BreakTypeName := 'SHORT';
+        btMedium: BreakTypeName := 'MEDIUM';
+        btLong: BreakTypeName := 'LONG';
+        btMeal: BreakTypeName := 'MEAL';
+        btRandom: BreakTypeName := 'RANDOM';
+      end;
+
+      Report.Add(Format('[%s] %s - %d seconds',
+        [FormatDateTime('hh:nn:ss', Event.StartTime),
+         BreakTypeName,
+         Event.DurationMS div 1000]));
+    end;
+
+    Report.Add('═══════════════════════════════════════════════════════════');
+    Report.SaveToFile(FileName);
+    FLogger.Info(Format('Break report saved to %s', [FileName]));
+  finally
+    Report.Free;
+  end;
+end;
+
+end.
+
+// client_region.simba
+
+type
+  TClientPosition = record
+    X: Integer;
+    Y: Integer;
+  end;
+
+const
+  CLIENT_WIDTH  = 770;
+  CLIENT_HEIGHT = 600;
+
+  BANK_WIDTH = 520;
+
+  { Client Layout }
+
+  CLIENT_POSITIONS: array[1..4] of TClientPosition =
+  (
+    (X:0;    Y:0),
+    (X:1150; Y:0),
+    (X:0;    Y:620),
+    (X:1150; Y:620)
+  );
+
+  { Inventory Grid (measured from client) }
+
+  INVENTORY_GRID_X = 570;
+  INVENTORY_GRID_Y = 240;
+  INVENTORY_GRID_W = 155;
+  INVENTORY_GRID_H = 245;
+
+var
+  CLIENT_REGION: TRect;
+  BANK_REGION: TRect;
+  INVENTORY_REGION: TRect;
+  INVENTORY_GRID: TRect;
+
+procedure SetupClientRegion(ClientIndex: Integer);
+var
+  P: TClientPosition;
+begin
+
+  if ClientIndex < 1 then ClientIndex := 1;
+  if ClientIndex > 4 then ClientIndex := 4;
+
+  P := CLIENT_POSITIONS[ClientIndex];
+
+  { Client Region }
+
+  CLIENT_REGION.Left := P.X;
+  CLIENT_REGION.Top := P.Y;
+  CLIENT_REGION.Right := P.X + CLIENT_WIDTH;
+  CLIENT_REGION.Bottom := P.Y + CLIENT_HEIGHT;
+
+  Vision.SetRegion(
+    CLIENT_REGION.Left,
+    CLIENT_REGION.Top,
+    CLIENT_WIDTH,
+    CLIENT_HEIGHT
+  );
+
+  MouseHuman.SetRegion(
+    CLIENT_REGION.Left,
+    CLIENT_REGION.Top,
+    CLIENT_WIDTH,
+    CLIENT_HEIGHT
+  );
+
+  { Bank region }
+
+  BANK_REGION.Left := CLIENT_REGION.Left;
+  BANK_REGION.Top := CLIENT_REGION.Top;
+  BANK_REGION.Right := CLIENT_REGION.Left + BANK_WIDTH;
+  BANK_REGION.Bottom := CLIENT_REGION.Bottom;
+
+  { Inventory region (right side of bank) }
+
+  INVENTORY_REGION.Left := BANK_REGION.Right;
+  INVENTORY_REGION.Top := CLIENT_REGION.Top;
+  INVENTORY_REGION.Right := CLIENT_REGION.Right;
+  INVENTORY_REGION.Bottom := CLIENT_REGION.Bottom;
+
+  { Exact inventory grid }
+
+  INVENTORY_GRID.Left := CLIENT_REGION.Left + INVENTORY_GRID_X;
+  INVENTORY_GRID.Top := CLIENT_REGION.Top + INVENTORY_GRID_Y;
+  INVENTORY_GRID.Right := INVENTORY_GRID.Left + INVENTORY_GRID_W;
+  INVENTORY_GRID.Bottom := INVENTORY_GRID.Top + INVENTORY_GRID_H;
+
+end;
+
+
+// cooldown_tracker.simba
+
+unit CooldownTracker;
+
+interface
+
+uses
+  SysUtils, Classes, Generics.Collections, StateManager, ActionLogger, RandomizationEngine;
+
+type
+  TCooldownInfo = record
+    Name: String;
+    BaseCooldownMS: Integer;
+    ActualCooldownMS: Integer;  // With randomization
+    LastUsed: TDateTime;
+    IsReady: Boolean;
+    UseCount: Integer;
+  end;
+
+  TCooldownTracker = class
+  private
+    FCooldowns: TDictionary<String, TCooldownInfo>;
+    FStateManager: TGameStateManager;
+    FLogger: TActionLogger;
+    FRandEngine: TRandomizationEngine;
+    FEnableRandomization: Boolean;
+    FRandomVariancePercent: Double;
+
+    function CalculateRandomizedCooldown(BaseCooldown: Integer): Integer;
+  public
+    constructor Create(StateManager: TGameStateManager;
+                       Logger: TActionLogger;
+                       RandEngine: TRandomizationEngine;
+                       EnableRandomization: Boolean = True;
+                       VariancePercent: Double = 0.1);
+    destructor Destroy; override;
+
+    // Cooldown registration
+    procedure RegisterCooldown(const Name: String; CooldownMS: Integer);
+    procedure UnregisterCooldown(const Name: String);
+
+    // Usage tracking
+    procedure UseAbility(const Name: String);
+    procedure UseAbilityWithCustomCooldown(const Name: String; CustomCooldownMS: Integer);
+    function CanUseAbility(const Name: String): Boolean;
+    function GetTimeUntilReady(const Name: String): Integer; // Milliseconds
+    function GetTimeSinceLastUse(const Name: String): Integer; // Milliseconds
+
+    // Cooldown queries
+    function IsOnCooldown(const Name: String): Boolean;
+    function GetAllCooldowns: TArray<String>;
+    function GetReadyCooldowns: TArray<String>;
+    function GetActiveCooldowns: TArray<String>;
+
+    // Waiting utilities
+    procedure WaitForCooldown(const Name: String; CheckIntervalMS: Integer = 100);
+    function WaitForAnyCooldown(const Names: array of String; TimeoutMS: Integer = 60000): String;
+
+    // Statistics
+    function GetUseCount(const Name: String): Integer;
+    function GetAverageCooldown(const Name: String): Integer;
+
+    // Advanced features
+    procedure ResetCooldown(const Name: String);
+    procedure ResetAllCooldowns;
+    procedure ModifyCooldown(const Name: String; NewCooldownMS: Integer);
+
+    // State management
+    procedure UpdateAllStates;
+    procedure SaveCooldownReport(const FileName: String);
+  end;
+
+implementation
+
+uses
+  DateUtils, Math;
+
+{ TCooldownTracker }
+
+constructor TCooldownTracker.Create(StateManager: TGameStateManager;
+                                     Logger: TActionLogger;
+                                     RandEngine: TRandomizationEngine;
+                                     EnableRandomization: Boolean;
+                                     VariancePercent: Double);
+begin
+  inherited Create;
+  FCooldowns := TDictionary<String, TCooldownInfo>.Create;
+  FStateManager := StateManager;
+  FLogger := Logger;
+  FRandEngine := RandEngine;
+  FEnableRandomization := EnableRandomization;
+  FRandomVariancePercent := VariancePercent;
+
+  FLogger.Info('CooldownTracker initialized');
+end;
+
+destructor TCooldownTracker.Destroy;
+begin
+  FCooldowns.Free;
+  FLogger.Info('CooldownTracker destroyed');
+  inherited;
+end;
+
+function TCooldownTracker.CalculateRandomizedCooldown(BaseCooldown: Integer): Integer;
+begin
+  if FEnableRandomization then
+    Result := FRandEngine.RandomDeviation(BaseCooldown, FRandomVariancePercent)
+  else
+    Result := BaseCooldown;
+end;
+
+procedure TCooldownTracker.RegisterCooldown(const Name: String; CooldownMS: Integer);
+var
+  Info: TCooldownInfo;
+begin
+  Info.Name := Name;
+  Info.BaseCooldownMS := CooldownMS;
+  Info.ActualCooldownMS := CalculateRandomizedCooldown(CooldownMS);
+  Info.LastUsed := 0;
+  Info.IsReady := True;
+  Info.UseCount := 0;
+
+  FCooldowns.AddOrSetValue(Name, Info);
+  FLogger.Debug(Format('Registered cooldown: %s (%d ms)', [Name, CooldownMS]));
+end;
+
+procedure TCooldownTracker.UnregisterCooldown(const Name: String);
+begin
+  if FCooldowns.ContainsKey(Name) then
+  begin
+    FCooldowns.Remove(Name);
+    FLogger.Debug(Format('Unregistered cooldown: %s', [Name]));
+  end;
+end;
+
+procedure TCooldownTracker.UseAbility(const Name: String);
+var
+  Info: TCooldownInfo;
+begin
+  if not FCooldowns.ContainsKey(Name) then
+  begin
+    FLogger.Warning(Format('Attempted to use unregistered cooldown: %s', [Name]));
+    Exit;
+  end;
+
+  Info := FCooldowns[Name];
+  Info.LastUsed := Now;
+  Info.ActualCooldownMS := CalculateRandomizedCooldown(Info.BaseCooldownMS);
+  Info.IsReady := False;
+  Info.UseCount := Info.UseCount + 1;
+
+  FCooldowns[Name] := Info;
+
+  FLogger.LogAction('UseCooldown', Format('%s (CD: %d ms)', [Name, Info.ActualCooldownMS]));
+  FStateManager.SetBool(Format('CD_%s_Ready', [Name]), False);
+end;
+
+procedure TCooldownTracker.UseAbilityWithCustomCooldown(const Name: String; CustomCooldownMS: Integer);
+var
+  Info: TCooldownInfo;
+begin
+  if not FCooldowns.ContainsKey(Name) then
+  begin
+    FLogger.Warning(Format('Attempted to use unregistered cooldown: %s', [Name]));
+    Exit;
+  end;
+
+  Info := FCooldowns[Name];
+  Info.LastUsed := Now;
+  Info.ActualCooldownMS := CustomCooldownMS;
+  Info.IsReady := False;
+  Info.UseCount := Info.UseCount + 1;
+
+  FCooldowns[Name] := Info;
+
+  FLogger.LogAction('UseCooldown', Format('%s (Custom CD: %d ms)', [Name, CustomCooldownMS]));
+end;
+
+function TCooldownTracker.CanUseAbility(const Name: String): Boolean;
+var
+  Info: TCooldownInfo;
+  ElapsedMS: Int64;
+begin
+  Result := False;
+
+  if not FCooldowns.ContainsKey(Name) then
+    Exit;
+
+  Info := FCooldowns[Name];
+
+  if Info.LastUsed = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  ElapsedMS := MilliSecondsBetween(Now, Info.LastUsed);
+  Result := (ElapsedMS >= Info.ActualCooldownMS);
+
+  // Update ready state
+  if Result and not Info.IsReady then
+  begin
+    Info.IsReady := True;
+    FCooldowns[Name] := Info;
+    FStateManager.SetBool(Format('CD_%s_Ready', [Name]), True);
+    FLogger.Debug(Format('Cooldown ready: %s', [Name]));
+  end;
+end;
+
+function TCooldownTracker.GetTimeUntilReady(const Name: String): Integer;
+var
+  Info: TCooldownInfo;
+  ElapsedMS: Int64;
+begin
+  Result := 0;
+
+  if not FCooldowns.ContainsKey(Name) then
+    Exit;
+
+  Info := FCooldowns[Name];
+
+  if Info.LastUsed = 0 then
+    Exit;
+
+  ElapsedMS := MilliSecondsBetween(Now, Info.LastUsed);
+  Result := Max(0, Info.ActualCooldownMS - ElapsedMS);
+end;
+
+function TCooldownTracker.GetTimeSinceLastUse(const Name: String): Integer;
+var
+  Info: TCooldownInfo;
+begin
+  Result := -1;
+
+  if not FCooldowns.ContainsKey(Name) then
+    Exit;
+
+  Info := FCooldowns[Name];
+
+  if Info.LastUsed = 0 then
+    Result := -1
+  else
+    Result := MilliSecondsBetween(Now, Info.LastUsed);
+end;
+
+function TCooldownTracker.IsOnCooldown(const Name: String): Boolean;
+begin
+  Result := not CanUseAbility(Name);
+end;
+
+function TCooldownTracker.GetAllCooldowns: TArray<String>;
+begin
+  Result := FCooldowns.Keys.ToArray;
+end;
+
+function TCooldownTracker.GetReadyCooldowns: TArray<String>;
+var
+  Key: String;
+  List: TList<String>;
+begin
+  List := TList<String>.Create;
+  try
+    for Key in FCooldowns.Keys do
+      if CanUseAbility(Key) then
+        List.Add(Key);
+    Result := List.ToArray;
+  finally
+    List.Free;
+  end;
+end;
+
+function TCooldownTracker.GetActiveCooldowns: TArray<String>;
+var
+  Key: String;
+  List: TList<String>;
+begin
+  List := TList<String>.Create;
+  try
+    for Key in FCooldowns.Keys do
+      if IsOnCooldown(Key) then
+        List.Add(Key);
+    Result := List.ToArray;
+  finally
+    List.Free;
+  end;
+end;
+
+procedure TCooldownTracker.WaitForCooldown(const Name: String; CheckIntervalMS: Integer);
+var
+  TimeRemaining: Integer;
+begin
+  FLogger.Info(Format('Waiting for cooldown: %s', [Name]));
+
+  while IsOnCooldown(Name) do
+  begin
+    TimeRemaining := GetTimeUntilReady(Name);
+    if TimeRemaining > 0 then
+      Sleep(Min(CheckIntervalMS, TimeRemaining))
+    else
+      Break;
+  end;
+
+  FLogger.Info(Format('Cooldown ready: %s', [Name]));
+end;
+
+function TCooldownTracker.WaitForAnyCooldown(const Names: array of String; TimeoutMS: Integer): String;
+var
+  StartTime: TDateTime;
+  ElapsedMS: Int64;
+  i: Integer;
+begin
+  Result := '';
+  StartTime := Now;
+
+  FLogger.Info(Format('Waiting for any cooldown from %d options', [Length(Names)]));
+
+  while True do
+  begin
+    for i := Low(Names) to High(Names) do
+    begin
+      if CanUseAbility(Names[i]) then
+      begin
+        Result := Names[i];
+        FLogger.Info(Format('Cooldown ready: %s', [Result]));
+        Exit;
+      end;
+    end;
+
+    ElapsedMS := MilliSecondsBetween(Now, StartTime);
+    if ElapsedMS >= TimeoutMS then
+    begin
+      FLogger.Warning('WaitForAnyCooldown timed out');
+      Exit;
+    end;
+
+    Sleep(100);
+  end;
+end;
+
+function TCooldownTracker.GetUseCount(const Name: String): Integer;
+begin
+  if FCooldowns.ContainsKey(Name) then
+    Result := FCooldowns[Name].UseCount
+  else
+    Result := 0;
+end;
+
+function TCooldownTracker.GetAverageCooldown(const Name: String): Integer;
+begin
+  if FCooldowns.ContainsKey(Name) then
+    Result := FCooldowns[Name].BaseCooldownMS
+  else
+    Result := 0;
+end;
+
+procedure TCooldownTracker.ResetCooldown(const Name: String);
+var
+  Info: TCooldownInfo;
+begin
+  if FCooldowns.ContainsKey(Name) then
+  begin
+    Info := FCooldowns[Name];
+    Info.LastUsed := 0;
+    Info.IsReady := True;
+    FCooldowns[Name] := Info;
+
+    FLogger.Debug(Format('Reset cooldown: %s', [Name]));
+    FStateManager.SetBool(Format('CD_%s_Ready', [Name]), True);
+  end;
+end;
+
+procedure TCooldownTracker.ResetAllCooldowns;
+var
+  Key: String;
+begin
+  for Key in FCooldowns.Keys do
+    ResetCooldown(Key);
+
+  FLogger.Info('All cooldowns reset');
+end;
+
+procedure TCooldownTracker.ModifyCooldown(const Name: String; NewCooldownMS: Integer);
+var
+  Info: TCooldownInfo;
+begin
+  if FCooldowns.ContainsKey(Name) then
+  begin
+    Info := FCooldowns[Name];
+    Info.BaseCooldownMS := NewCooldownMS;
+    FCooldowns[Name] := Info;
+
+    FLogger.Debug(Format('Modified cooldown: %s -> %d ms', [Name, NewCooldownMS]));
+  end;
+end;
+
+procedure TCooldownTracker.UpdateAllStates;
+var
+  Key: String;
+begin
+  for Key in FCooldowns.Keys do
+    CanUseAbility(Key); // This updates ready states
+end;
+
+procedure TCooldownTracker.SaveCooldownReport(const FileName: String);
+var
+  Report: TStringList;
+  Key: String;
+  Info: TCooldownInfo;
+begin
+  Report := TStringList.Create;
+  try
+    Report.Add('═══════════════════════════════════════════════════════════');
+    Report.Add(Format('Cooldown Report - %s', [FormatDateTime('yyyy-mm-dd hh:nn:ss', Now)]));
+    Report.Add('═══════════════════════════════════════════════════════════');
+
+    for Key in FCooldowns.Keys do
+    begin
+      Info := FCooldowns[Key];
+      Report.Add(Format('%-20s | CD: %6d ms | Uses: %5d | Ready: %s',
+        [Key, Info.BaseCooldownMS, Info.UseCount, BoolToStr(CanUseAbility(Key), True)]));
+    end;
+
+    Report.Add('═══════════════════════════════════════════════════════════');
+    Report.SaveToFile(FileName);
+    FLogger.Info(Format('Cooldown report saved to %s', [FileName]));
+  finally
+    Report.Free;
+  end;
+end;
+
+end.
+
+// error_recovery.simba
+
+unit ErrorRecovery;
+
+interface
+
+uses
+  SysUtils, Classes, ActionLogger, RandomizationEngine;
+
+type
+  TRetryStrategy = (rsLinear, rsExponential, rsFibonacci);
+  TRecoveryAction = (raRetry, raSkip, raAbort, raCustom);
+
+  TErrorContext = record
+    ErrorMessage: String;
+    StackTrace: String;
+    Timestamp: TDateTime;
+    AttemptNumber: Integer;
+    ActionName: String;
+  end;
+
+  TCustomRecoveryFunc = function(const Context: TErrorContext): TRecoveryAction of object;
+
+  TErrorRecovery = class
+  private
+    FLogger: TActionLogger;
+    FRandEngine: TRandomizationEngine;
+    FMaxRetries: Integer;
+    FRetryStrategy: TRetryStrategy;
+    FBaseDelayMS: Integer;
+    FMaxDelayMS: Integer;
+    FEnableLogging: Boolean;
+    FCustomRecoveryHandler: TCustomRecoveryFunc;
+
+    function CalculateRetryDelay(AttemptNumber: Integer): Integer;
+    procedure LogRetry(const Context: TErrorContext; Delay: Integer);
+  public
+    constructor Create(Logger: TActionLogger;
+                       RandEngine: TRandomizationEngine;
+                       MaxRetries: Integer = 3;
+                       Strategy: TRetryStrategy = rsExponential;
+                       BaseDelayMS: Integer = 1000;
+                       MaxDelayMS: Integer = 10000);
+    destructor Destroy; override;
+
+    // Core retry mechanisms
+    function TryExecute(Action: TProcedure; const ActionName: String): Boolean;
+    function TryExecuteWithResult<T>(Action: TFunc<T>; const ActionName: String; out Result: T): Boolean;
+
+    // Retry with custom validation
+    function RetryUntilSuccess(Action: TProcedure;
+                               Validator: TFunc<Boolean>;
+                               const ActionName: String): Boolean;
+
+    // Timeout-based retry
+    function RetryWithTimeout(Action: TProcedure;
+                              const ActionName: String;
+                              TimeoutMS: Integer): Boolean;
+
+    // Click retry helpers (RuneLite-specific)
+    function RetryClick(X, Y: Integer;
+                        Validator: TFunc<Boolean>;
+                        const ObjectName: String = ''): Boolean;
+    function RetryVisionDetection(DetectionFunc: TFunc<Boolean>;
+                                   const TemplateName: String): Boolean;
+
+    // Configuration
+    procedure SetMaxRetries(Value: Integer);
+    procedure SetRetryStrategy(Value: TRetryStrategy);
+    procedure SetCustomRecoveryHandler(Handler: TCustomRecoveryFunc);
+
+    // Statistics
+    function GetTotalRetries: Integer;
+    function GetSuccessRate: Double;
+
+    // Error context builders
+    function BuildContext(const ErrorMsg: String; AttemptNum: Integer; const ActionName: String): TErrorContext;
+  end;
+
+implementation
+
+uses
+  DateUtils, Math;
+
+{ TErrorRecovery }
+
+constructor TErrorRecovery.Create(Logger: TActionLogger;
+                                   RandEngine: TRandomizationEngine;
+                                   MaxRetries: Integer;
+                                   Strategy: TRetryStrategy;
+                                   BaseDelayMS: Integer;
+                                   MaxDelayMS: Integer);
+begin
+  inherited Create;
+  FLogger := Logger;
+  FRandEngine := RandEngine;
+  FMaxRetries := MaxRetries;
+  FRetryStrategy := Strategy;
+  FBaseDelayMS := BaseDelayMS;
+  FMaxDelayMS := MaxDelayMS;
+  FEnableLogging := True;
+  FCustomRecoveryHandler := nil;
+
+  FLogger.Info('ErrorRecovery initialized');
+end;
+
+destructor TErrorRecovery.Destroy;
+begin
+  FLogger.Info('ErrorRecovery destroyed');
+  inherited;
+end;
+
+function TErrorRecovery.CalculateRetryDelay(AttemptNumber: Integer): Integer;
+var
+  Delay: Integer;
+begin
+  case FRetryStrategy of
+    rsLinear:
+      Delay := FBaseDelayMS * AttemptNumber;
+
+    rsExponential:
+      Delay := Round(FBaseDelayMS * Power(2, AttemptNumber - 1));
+
+    rsFibonacci:
+      begin
+        if AttemptNumber <= 2 then
+          Delay := FBaseDelayMS
+        else
+          Delay := CalculateRetryDelay(AttemptNumber - 1) + CalculateRetryDelay(AttemptNumber - 2);
+      end;
+  else
+    Delay := FBaseDelayMS;
+  end;
+
+  // Cap at max delay
+  if Delay > FMaxDelayMS then
+    Delay := FMaxDelayMS;
+
+  // Add randomization (±10%)
+  Delay := FRandEngine.RandomDeviation(Delay, 0.1);
+
+  Result := Delay;
+end;
+
+procedure TErrorRecovery.LogRetry(const Context: TErrorContext; Delay: Integer);
+begin
+  if FEnableLogging then
+  begin
+    FLogger.Warning(Format('Retry %d/%d for "%s" after %d ms - Error: %s',
+      [Context.AttemptNumber, FMaxRetries, Context.ActionName, Delay, Context.ErrorMessage]));
+  end;
+end;
+
+function TErrorRecovery.TryExecute(Action: TProcedure; const ActionName: String): Boolean;
+var
+  Attempt: Integer;
+  Context: TErrorContext;
+  Delay: Integer;
+begin
+  Result := False;
+
+  for Attempt := 1 to FMaxRetries + 1 do
+  begin
+    try
+      Action();
+      Result := True;
+
+      if Attempt > 1 then
+        FLogger.Info(Format('"%s" succeeded on attempt %d', [ActionName, Attempt]));
+
+      Exit;
+    except
+      on E: Exception do
+      begin
+        Context := BuildContext(E.Message, Attempt, ActionName);
+
+        if Attempt > FMaxRetries then
+        begin
+          FLogger.Error(Format('"%s" failed after %d attempts: %s',
+            [ActionName, FMaxRetries, E.Message]));
+          Exit;
+        end;
+
+        Delay := CalculateRetryDelay(Attempt);
+        LogRetry(Context, Delay);
+        Sleep(Delay);
+      end;
+    end;
+  end;
+end;
+
+function TErrorRecovery.RetryUntilSuccess(Action: TProcedure;
+                                           Validator: TFunc<Boolean>;
+                                           const ActionName: String): Boolean;
+var
+  Attempt: Integer;
+  Delay: Integer;
+  Context: TErrorContext;
+begin
+  Result := False;
+
+  for Attempt := 1 to FMaxRetries + 1 do
+  begin
+    try
+      Action();
+
+      // Wait a bit for action to complete
+      Sleep(FRandEngine.HumanSleep(200, 500));
+
+      if Validator() then
+      begin
+        Result := True;
+        if Attempt > 1 then
+          FLogger.Info(Format('"%s" validated successfully on attempt %d', [ActionName, Attempt]));
+        Exit;
+      end
+      else
+      begin
+        Context := BuildContext('Validation failed', Attempt, ActionName);
+
+        if Attempt > FMaxRetries then
+        begin
+          FLogger.Error(Format('"%s" validation failed after %d attempts', [ActionName, FMaxRetries]));
+          Exit;
+        end;
+
+        Delay := CalculateRetryDelay(Attempt);
+        LogRetry(Context, Delay);
+        Sleep(Delay);
+      end;
+    except
+      on E: Exception do
+      begin
+        Context := BuildContext(E.Message, Attempt, ActionName);
+        FLogger.Error(Format('Exception during "%s": %s', [ActionName, E.Message]));
+
+        if Attempt > FMaxRetries then
+          Exit;
+
+        Delay := CalculateRetryDelay(Attempt);
+        Sleep(Delay);
+      end;
+    end;
+  end;
+end;
+
+function TErrorRecovery.RetryWithTimeout(Action: TProcedure;
+                                          const ActionName: String;
+                                          TimeoutMS: Integer): Boolean;
+var
+  StartTime: TDateTime;
+  Attempt: Integer;
+  Delay: Integer;
+begin
+  Result := False;
+  StartTime := Now;
+  Attempt := 1;
+
+  while MilliSecondsBetween(Now, StartTime) < TimeoutMS do
+  begin
+    try
+      Action();
+      Result := True;
+
+      if Attempt > 1 then
+        FLogger.Info(Format('"%s" succeeded on attempt %d', [ActionName, Attempt]));
+
+      Exit;
+    except
+      on E: Exception do
+      begin
+        if MilliSecondsBetween(Now, StartTime) >= TimeoutMS then
+        begin
+          FLogger.Error(Format('"%s" timed out after %d ms', [ActionName, TimeoutMS]));
+          Exit;
+        end;
+
+        Delay := CalculateRetryDelay(Attempt);
+        Sleep(Delay);
+        Inc(Attempt);
+      end;
+    end;
+  end;
+end;
+
+function TErrorRecovery.RetryClick(X, Y: Integer;
+                                    Validator: TFunc<Boolean>;
+                                    const ObjectName: String): Boolean;
+var
+  ClickAction: TProcedure;
+begin
+  ClickAction := procedure
+  begin
+    HumanClick(X, Y);
+  end;
+
+  Result := RetryUntilSuccess(ClickAction, Validator,
+    Format('Click %s at (%d,%d)', [ObjectName, X, Y]));
+end;
+
+function TErrorRecovery.RetryVisionDetection(DetectionFunc: TFunc<Boolean>;
+                                               const TemplateName: String): Boolean;
+var
+  Attempt: Integer;
+  Delay: Integer;
+begin
+  Result := False;
+
+  for Attempt := 1 to FMaxRetries + 1 do
+  begin
+    if DetectionFunc() then
+    begin
+      Result := True;
+      if Attempt > 1 then
+        FLogger.Info(Format('Vision detection "%s" succeeded on attempt %d',
+          [TemplateName, Attempt]));
+      Exit;
+    end;
+
+    if Attempt > FMaxRetries then
+    begin
+      FLogger.Error(Format('Vision detection "%s" failed after %d attempts',
+        [TemplateName, FMaxRetries]));
+      Exit;
+    end;
+
+    Delay := CalculateRetryDelay(Attempt);
+    FLogger.Debug(Format('Retry vision detection "%s" in %d ms', [TemplateName, Delay]));
+    Sleep(Delay);
+  end;
+end;
+
+procedure TErrorRecovery.SetMaxRetries(Value: Integer);
+begin
+  FMaxRetries := Value;
+  FLogger.Debug(Format('Max retries set to %d', [Value]));
+end;
+
+procedure TErrorRecovery.SetRetryStrategy(Value: TRetryStrategy);
+begin
+  FRetryStrategy := Value;
+  FLogger.Debug(Format('Retry strategy changed to %d', [Ord(Value)]));
+end;
+
+procedure TErrorRecovery.SetCustomRecoveryHandler(Handler: TCustomRecoveryFunc);
+begin
+  FCustomRecoveryHandler := Handler;
+  FLogger.Debug('Custom recovery handler registered');
+end;
+
+function TErrorRecovery.GetTotalRetries: Integer;
+begin
+  // This would require tracking in a field
+  Result := 0;
+end;
+
+function TErrorRecovery.GetSuccessRate: Double;
+begin
+  // This would require tracking successful/failed attempts
+  Result := 0.0;
+end;
+
+function TErrorRecovery.BuildContext(const ErrorMsg: String; AttemptNum: Integer; const ActionName: String): TErrorContext;
+begin
+  Result.ErrorMessage := ErrorMsg;
+  Result.StackTrace := '';
+  Result.Timestamp := Now;
+  Result.AttemptNumber := AttemptNum;
+  Result.ActionName := ActionName;
+end;
+
+end.
+
+unit InventoryManager;
+
+interface
+
+uses
+  SysUtils, Classes, Types, Graphics,
+  VisionDetector, StateManager, ActionLogger,
+  RandomizationEngine, MouseHuman,
+  client_region, inventory_grid;
+
+type
+  TInventorySlot = record
+    Index: Integer;
+    Rect: TRect;
+    IsOccupied: Boolean;
+    ItemTemplate: TBitmap;
+    LastChecked: TDateTime;
+  end;
+
+  TInventoryGrid = array[0..27] of TInventorySlot;
+
+  TInventoryManager = class
+  private
+    FInventoryGrid: TInventoryGrid;
+    FVisionDetector: TVisionDetector;
+    FStateManager: TGameStateManager;
+    FLogger: TActionLogger;
+    FRandEngine: TRandomizationEngine;
+
+    procedure InitializeGrid;
+    function GetSlotCenter(SlotIndex: Integer): TPoint;
+
+  public
+    constructor Create(
+      VisionDetector: TVisionDetector;
+      StateManager: TGameStateManager;
+      Logger: TActionLogger;
+      RandEngine: TRandomizationEngine);
+
+    destructor Destroy; override;
+
+    procedure ClickSlot(SlotIndex: Integer; RightClick: Boolean = False);
+    procedure UseItemOnSlot(SourceSlot, TargetSlot: Integer);
+
+    procedure DropItem(SlotIndex: Integer);
+    procedure DropAllExcept(KeepSlots: array of Integer);
+    procedure ShiftDropPattern(StartSlot, Count: Integer);
+
+    function GetOccupiedSlots: TArray<Integer>;
+    function GetEmptySlots: TArray<Integer>;
+
+    function GetInventoryCount: Integer;
+    function IsInventoryFull: Boolean;
+    function IsInventoryEmpty: Boolean;
+
+    function FindFirstEmptySlot: Integer;
+    function FindFirstOccupiedSlot: Integer;
+
+    function DetectItem(ItemTemplate: TBitmap; Tolerance: Byte = 10): TArray<Integer>;
+    function HasItem(ItemTemplate: TBitmap; Tolerance: Byte = 10): Boolean;
+    function CountItems(ItemTemplate: TBitmap; Tolerance: Byte = 10): Integer;
+    function FindItemSlot(ItemTemplate: TBitmap; Tolerance: Byte = 10): Integer;
+
+    procedure UpdateInventoryState;
+    procedure MarkSlotOccupied(SlotIndex: Integer; Occupied: Boolean);
+
+    function GetSlotCoordinates(SlotIndex: Integer): TPoint;
+
+    procedure SaveInventorySnapshot(const FileName: String);
+  end;
+
+var
+  InventoryManager: TInventoryManager;
+
+implementation
+
+uses
+  DateUtils, Math;
+
+{--------------------------------}
+{ Constructor }
+{--------------------------------}
+
+constructor TInventoryManager.Create(
+  VisionDetector: TVisionDetector;
+  StateManager: TGameStateManager;
+  Logger: TActionLogger;
+  RandEngine: TRandomizationEngine);
+begin
+  inherited Create;
+
+  FVisionDetector := VisionDetector;
+  FStateManager := StateManager;
+  FLogger := Logger;
+  FRandEngine := RandEngine;
+
+  InitializeGrid;
+
+  FLogger.Info('InventoryManager initialized');
+end;
+
+destructor TInventoryManager.Destroy;
+begin
+  FLogger.Info('InventoryManager destroyed');
+  inherited;
+end;
+
+{--------------------------------}
+{ Grid Initialization }
+{--------------------------------}
+
+procedure TInventoryManager.InitializeGrid;
+var
+  i: Integer;
+begin
+  for i := 0 to 27 do
+  begin
+    FInventoryGrid[i].Index := i;
+    FInventoryGrid[i].Rect := GetInventorySlotRect(i+1);
+    FInventoryGrid[i].IsOccupied := False;
+    FInventoryGrid[i].ItemTemplate := nil;
+    FInventoryGrid[i].LastChecked := 0;
+  end;
+
+  FLogger.Debug('Inventory grid initialized using framework grid');
+end;
+
+{--------------------------------}
+{ Slot Helpers }
+{--------------------------------}
+
+function TInventoryManager.GetSlotCenter(SlotIndex: Integer): TPoint;
+var
+  R: TRect;
+begin
+  R := FInventoryGrid[SlotIndex].Rect;
+
+  Result.X := (R.Left + R.Right) div 2;
+  Result.Y := (R.Top + R.Bottom) div 2;
+
+  Result.X := Result.X + FRandEngine.JitterAmount;
+  Result.Y := Result.Y + FRandEngine.JitterAmount;
+end;
+
+{--------------------------------}
+{ Clicking }
+{--------------------------------}
+
+procedure TInventoryManager.ClickSlot(SlotIndex: Integer; RightClick: Boolean);
+var
+  Center: TPoint;
+begin
+  Center := GetSlotCenter(SlotIndex);
+
+  if RightClick then
+  begin
+    FLogger.LogClick(Center.X, Center.Y, Format('Inventory Slot %d (Right)', [SlotIndex]));
+    MouseHuman.HumanRightClick(Center.X, Center.Y);
+  end
+  else
+  begin
+    FLogger.LogClick(Center.X, Center.Y, Format('Inventory Slot %d', [SlotIndex]));
+    MouseHuman.HumanClick(Center.X, Center.Y);
+  end;
+
+  Sleep(FRandEngine.HumanSleep(100,250));
+end;
+
+procedure TInventoryManager.UseItemOnSlot(SourceSlot, TargetSlot: Integer);
+var
+  Src, Dest: TPoint;
+begin
+  Src := GetSlotCenter(SourceSlot);
+  Dest := GetSlotCenter(TargetSlot);
+
+  FLogger.LogAction('UseItemOn', Format('Slot %d -> Slot %d', [SourceSlot, TargetSlot]));
+
+  MouseHuman.HumanClick(Src.X, Src.Y);
+  Sleep(FRandEngine.HumanSleep(150,300));
+
+  MouseHuman.HumanClick(Dest.X, Dest.Y);
+  Sleep(FRandEngine.HumanSleep(200,400));
+end;
+
+{--------------------------------}
+{ Dropping }
+{--------------------------------}
+
+procedure TInventoryManager.DropItem(SlotIndex: Integer);
+var
+  Center: TPoint;
+begin
+  Center := GetSlotCenter(SlotIndex);
+
+  FLogger.LogAction('DropItem', Format('Slot %d', [SlotIndex]));
+
+  MouseHuman.HumanRightClick(Center.X, Center.Y);
+  Sleep(FRandEngine.HumanSleep(80,180));
+
+  MouseHuman.HumanClick(Center.X, Center.Y + 17 + Random(-2,2));
+
+  MarkSlotOccupied(SlotIndex, False);
+end;
+
+procedure TInventoryManager.DropAllExcept(KeepSlots: array of Integer);
+var
+  i, j: Integer;
+  Keep: Boolean;
+begin
+  for i := 0 to 27 do
+  begin
+    Keep := False;
+
+    for j := Low(KeepSlots) to High(KeepSlots) do
+      if i = KeepSlots[j] then
+        Keep := True;
+
+    if not Keep and FInventoryGrid[i].IsOccupied then
+      DropItem(i);
+  end;
+end;
+
+procedure TInventoryManager.ShiftDropPattern(StartSlot, Count: Integer);
+var
+  i: Integer;
+begin
+  KeyDown(VK_SHIFT);
+  Sleep(FRandEngine.MicroPause);
+
+  for i := StartSlot to Min(StartSlot+Count-1,27) do
+    if FInventoryGrid[i].IsOccupied then
+    begin
+      ClickSlot(i, False);
+      MarkSlotOccupied(i, False);
+      Sleep(FRandEngine.ClusteredDelay(100,0.3));
+    end;
+
+  KeyUp(VK_SHIFT);
+end;
+
+{--------------------------------}
+{ Inventory Queries }
+{--------------------------------}
+
+function TInventoryManager.GetOccupiedSlots: TArray<Integer>;
+var i,c:Integer;
+begin
+  c:=0;
+  SetLength(Result,28);
+
+  for i:=0 to 27 do
+    if FInventoryGrid[i].IsOccupied then
+    begin
+      Result[c]:=i;
+      Inc(c);
+    end;
+
+  SetLength(Result,c);
+end;
+
+function TInventoryManager.GetEmptySlots: TArray<Integer>;
+var i,c:Integer;
+begin
+  c:=0;
+  SetLength(Result,28);
+
+  for i:=0 to 27 do
+    if not FInventoryGrid[i].IsOccupied then
+    begin
+      Result[c]:=i;
+      Inc(c);
+    end;
+
+  SetLength(Result,c);
+end;
+
+function TInventoryManager.GetInventoryCount: Integer;
+begin
+  Result := Length(GetOccupiedSlots);
+  FStateManager.SetInt('InventoryCount', Result);
+end;
+
+function TInventoryManager.IsInventoryFull: Boolean;
+begin
+  Result := (GetInventoryCount = 28);
+end;
+
+function TInventoryManager.IsInventoryEmpty: Boolean;
+begin
+  Result := (GetInventoryCount = 0);
+end;
+
+function TInventoryManager.FindFirstEmptySlot: Integer;
+var i:Integer;
+begin
+  Result:=-1;
+
+  for i:=0 to 27 do
+    if not FInventoryGrid[i].IsOccupied then
+      Exit(i);
+end;
+
+function TInventoryManager.FindFirstOccupiedSlot: Integer;
+var i:Integer;
+begin
+  Result:=-1;
+
+  for i:=0 to 27 do
+    if FInventoryGrid[i].IsOccupied then
+      Exit(i);
+end;
+
+{--------------------------------}
+{ Vision (placeholder) }
+{--------------------------------}
+
+function TInventoryManager.DetectItem(ItemTemplate: TBitmap; Tolerance: Byte): TArray<Integer>;
+var
+  i, Count: Integer;
+  R: TRect;
+begin
+  Count := 0;
+  SetLength(Result, 28);
+
+  for i := 0 to 27 do
+  begin
+    R := FInventoryGrid[i].Rect;
+
+    if FVisionDetector.FindTemplateInRegion(ItemTemplate, R, Tolerance) then
+    begin
+      Result[Count] := i;
+      Inc(Count);
+      MarkSlotOccupied(i, True);
+    end
+    else
+      MarkSlotOccupied(i, False);
+  end;
+
+  SetLength(Result, Count);
+end;
+
+
+function TInventoryManager.HasItem(ItemTemplate: TBitmap; Tolerance: Byte): Boolean;
+begin
+  Result := Length(DetectItem(ItemTemplate,Tolerance))>0;
+end;
+
+function TInventoryManager.CountItems(ItemTemplate: TBitmap; Tolerance: Byte): Integer;
+begin
+  Result := Length(DetectItem(ItemTemplate,Tolerance));
+end;
+
+function TInventoryManager.FindItemSlot(ItemTemplate: TBitmap; Tolerance: Byte): Integer;
+var Slots:TArray<Integer>;
+begin
+  Slots:=DetectItem(ItemTemplate,Tolerance);
+
+  if Length(Slots)>0 then
+    Result:=Slots[0]
+  else
+    Result:=-1;
+end;
+
+{--------------------------------}
+
+procedure TInventoryManager.UpdateInventoryState;
+var i:Integer;
+begin
+  for i:=0 to 27 do
+    FInventoryGrid[i].LastChecked:=Now;
+end;
+
+procedure TInventoryManager.MarkSlotOccupied(SlotIndex: Integer; Occupied: Boolean);
+begin
+  if (SlotIndex>=0) and (SlotIndex<=27) then
+  begin
+    FInventoryGrid[SlotIndex].IsOccupied:=Occupied;
+    FInventoryGrid[SlotIndex].LastChecked:=Now;
+  end;
+end;
+
+function TInventoryManager.GetSlotCoordinates(SlotIndex: Integer): TPoint;
+begin
+  Result := GetSlotCenter(SlotIndex);
+end;
+
+procedure TInventoryManager.SaveInventorySnapshot(const FileName: String);
+var
+  L:TStringList;
+  i:Integer;
+begin
+  L:=TStringList.Create;
+  try
+
+    L.Add('Inventory Snapshot');
+
+    for i:=0 to 27 do
+      if FInventoryGrid[i].IsOccupied then
+        L.Add('Slot '+IntToStr(i)+' OCCUPIED')
+      else
+        L.Add('Slot '+IntToStr(i)+' EMPTY');
+
+    L.SaveToFile(FileName);
+
+  finally
+    L.Free;
+  end;
+end;
+
+end.
+
+unit KeyboardHuman;
+
+interface
+
+uses
+  Windows, SysUtils;
+
+type
+  TKeyboardHuman = class
+  public
+    procedure HumanPressKey(Key: Integer);
+    procedure HumanPressEnter;
+    procedure HumanPressEscape;
+    procedure HumanPressTab;
+    procedure HumanPressSpace;
+    procedure HumanHoldKey(Key: Integer; Duration: Integer);
+    procedure HumanPressKeyMultiple(Key: Integer; Count: Integer);
+
+    procedure HumanTypeText(Text: String);
+    procedure HumanTypeTextFast(Text: String);
+    procedure HumanTypeTextSlow(Text: String);
+    procedure HumanTypeWithTypos(Text: String; TypoChance: Integer);
+
+    procedure HumanKeyCombo(Key1, Key2: Integer);
+    procedure HumanKeyCombo3(Key1, Key2, Key3: Integer);
+
+    procedure HumanBackspace(Count: Integer);
+    procedure HumanSelectAll;
+    procedure HumanCopy;
+    procedure HumanPaste;
+    procedure HumanCut;
+  end;
+
+var
+  KeyboardHuman: TKeyboardHuman;
+
+implementation
+
+{ TKeyboardHuman }
+
+procedure TKeyboardHuman.HumanPressKey(Key: Integer);
+begin
+  KeyDown(Key);
+  Sleep(Random(40, 95));
+  KeyUp(Key);
+  Sleep(Random(35, 120));
+end;
+
+procedure TKeyboardHuman.HumanPressEnter;
+begin
+  KeyDown(VK_RETURN);
+  Sleep(Random(45, 95));
+  KeyUp(VK_RETURN);
+  Sleep(Random(100, 250));
+end;
+
+procedure TKeyboardHuman.HumanPressEscape;
+begin
+  KeyDown(VK_ESCAPE);
+  Sleep(Random(40, 85));
+  KeyUp(VK_ESCAPE);
+  Sleep(Random(80, 180));
+end;
+
+procedure TKeyboardHuman.HumanPressTab;
+begin
+  KeyDown(VK_TAB);
+  Sleep(Random(45, 90));
+  KeyUp(VK_TAB);
+  Sleep(Random(70, 160));
+end;
+
+procedure TKeyboardHuman.HumanPressSpace;
+begin
+  KeyDown(VK_SPACE);
+  Sleep(Random(40, 85));
+  KeyUp(VK_SPACE);
+  Sleep(Random(60, 140));
+end;
+
+procedure TKeyboardHuman.HumanHoldKey(Key: Integer; Duration: Integer);
+var
+  HoldTime: Integer;
+begin
+  HoldTime := Duration + Random(-20, 20);
+  KeyDown(Key);
+  Sleep(HoldTime);
+  KeyUp(Key);
+  Sleep(Random(40, 110));
+end;
+
+procedure TKeyboardHuman.HumanPressKeyMultiple(Key: Integer; Count: Integer);
+var
+  i: Integer;
+begin
+  for i := 1 to Count do
+  begin
+    KeyDown(Key);
+    Sleep(Random(35, 75));
+    KeyUp(Key);
+    Sleep(Random(60, 150));
+  end;
+end;
+
+procedure TKeyboardHuman.HumanTypeText(Text: String);
+var
+  i, BaseDelay, VarianceDelay, CharDelay: Integer;
+begin
+  for i := 1 to Length(Text) do
+  begin
+    BaseDelay := Random(80, 160);
+    if Random(0, 100) < 8 then
+      VarianceDelay := Random(200, 500)
+    else
+      VarianceDelay := Random(0, 40);
+    CharDelay := BaseDelay + VarianceDelay;
+
+    KeyDown(Ord(Text[i]));
+    Sleep(Random(30, 70));
+    KeyUp(Ord(Text[i]));
+    Sleep(CharDelay);
+  end;
+end;
+
+procedure TKeyboardHuman.HumanTypeTextFast(Text: String);
+var
+  i: Integer;
+begin
+  for i := 1 to Length(Text) do
+  begin
+    KeyDown(Ord(Text[i]));
+    Sleep(Random(25, 50));
+    KeyUp(Ord(Text[i]));
+    Sleep(Random(40, 90));
+  end;
+end;
+
+procedure TKeyboardHuman.HumanTypeTextSlow(Text: String);
+var
+  i: Integer;
+begin
+  for i := 1 to Length(Text) do
+  begin
+    KeyDown(Ord(Text[i]));
+    Sleep(Random(35, 75));
+    KeyUp(Ord(Text[i]));
+    Sleep(Random(150, 300));
+  end;
+end;
+
+procedure TKeyboardHuman.HumanTypeWithTypos(Text: String; TypoChance: Integer);
+var
+  i, BaseDelay: Integer;
+begin
+  for i := 1 to Length(Text) do
+  begin
+    if Random(0, 100) < TypoChance then
+    begin
+      // Type wrong character
+      KeyDown(Ord(Chr(Random(97, 122))));
+      Sleep(Random(30, 60));
+      KeyUp(Ord(Chr(Random(97, 122))));
+      Sleep(Random(100, 200));
+
+      // Backspace
+      KeyDown(VK_BACK);
+      Sleep(Random(40, 70));
+      KeyUp(VK_BACK);
+      Sleep(Random(80, 150));
+    end;
+
+    BaseDelay := Random(80, 160);
+    if Random(0, 100) < 10 then
+      BaseDelay := BaseDelay + Random(200, 450);
+
+    KeyDown(Ord(Text[i]));
+    Sleep(Random(30, 70));
+    KeyUp(Ord(Text[i]));
+    Sleep(BaseDelay);
+  end;
+end;
+
+procedure TKeyboardHuman.HumanKeyCombo(Key1, Key2: Integer);
+begin
+  KeyDown(Key1);
+  Sleep(Random(30, 60));
+  KeyDown(Key2);
+  Sleep(Random(40, 80));
+  KeyUp(Key2);
+  Sleep(Random(20, 50));
+  KeyUp(Key1);
+  Sleep(Random(50, 140));
+end;
+
+procedure TKeyboardHuman.HumanKeyCombo3(Key1, Key2, Key3: Integer);
+begin
+  KeyDown(Key1);
+  Sleep(Random(25, 55));
+  KeyDown(Key2);
+  Sleep(Random(20, 45));
+  KeyDown(Key3);
+  Sleep(Random(40, 75));
+  KeyUp(Key3);
+  Sleep(Random(20, 45));
+  KeyUp(Key2);
+  Sleep(Random(20, 45));
+  KeyUp(Key1);
+  Sleep(Random(50, 130));
+end;
+
+procedure TKeyboardHuman.HumanBackspace(Count: Integer);
+var
+  i: Integer;
+begin
+  for i := 1 to Count do
+  begin
+    KeyDown(VK_BACK);
+    Sleep(Random(35, 70));
+    KeyUp(VK_BACK);
+    Sleep(Random(50, 120));
+  end;
+end;
+
+procedure TKeyboardHuman.HumanSelectAll;
+begin
+  HumanKeyCombo(VK_CONTROL, Ord('A'));
+end;
+
+procedure TKeyboardHuman.HumanCopy;
+begin
+  HumanKeyCombo(VK_CONTROL, Ord('C'));
+end;
+
+procedure TKeyboardHuman.HumanPaste;
+begin
+  HumanKeyCombo(VK_CONTROL, Ord('V'));
+end;
+
+procedure TKeyboardHuman.HumanCut;
+begin
+  HumanKeyCombo(VK_CONTROL, Ord('X'));
+end;
+
+initialization
+  KeyboardHuman := TKeyboardHuman.Create;
+
+finalization
+  KeyboardHuman.Free;
+
+end.
+
+unit LoginManager;
+
+interface
+
+uses
+  SysUtils, Classes, Types, Graphics,
+  VisionDetector,
+  StateManager,
+  ActionLogger,
+  RandomizationEngine,
+  MouseHuman,
+  KeyboardHuman,
+  PatternBreaker,
+  MouseIdleSimulation,
+  MissclickSimulator,
+  AttentionSimulator,
+  ClientRegion; // <-- region info
+
+type
+  TLoginManager = class
+  private
+    FVision: TVisionDetector;
+    FState: TGameStateManager;
+    FLogger: TActionLogger;
+    FRand: TRandomizationEngine;
+
+    FPatternBreaker: TPatternBreaker;
+    FMouseIdle: TMouseIdleSimulation;
+    FMissClick: TMissclickSimulator;
+    FAttention: TAttentionSimulator;
+
+    // Client region for this login instance
+    FClientRegion: TRect;
+
+    // Templates
+    TAcceptButton: TBitmap;
+    TPlayNow: TBitmap;
+    TExistingUser: TBitmap;
+    TLoginButton: TBitmap;
+    TPasswordBox: TBitmap;
+    TUsernameBox: TBitmap;
+    TClickToPlay: TBitmap;
+    TTryAgain: TBitmap;
+    TMapIcon: TBitmap;
+
+    procedure LoadTemplates(BasePath: String);
+    function FindAndClick(Template: TBitmap): Boolean;
+    function WaitForTemplate(Template: TBitmap; Timeout: Integer): Boolean;
+    function IsLoggedIn: Boolean;
+
+  public
+    constructor Create(Vision: TVisionDetector;
+                       State: TGameStateManager;
+                       Logger: TActionLogger;
+                       Rand: TRandomizationEngine;
+                       PatternBreaker: TPatternBreaker;
+                       MouseIdle: TMouseIdleSimulation;
+                       MissClick: TMissclickSimulator;
+                       Attention: TAttentionSimulator;
+                       TemplatePath: String;
+                       ClientRegion: TRect);
+
+    destructor Destroy; override;
+
+    function Login(Username, Password: String): Boolean;
+  end;
+
+implementation
+
+uses
+  Windows;
+
+{--------------------------------}
+{ Templates / Region-based clicks }
+{--------------------------------}
+
+procedure TLoginManager.LoadTemplates(BasePath: String);
+begin
+  TAcceptButton := TBitmap.Create;    TAcceptButton.LoadFromFile(BasePath + 'accept_button.png');
+  TPlayNow := TBitmap.Create;         TPlayNow.LoadFromFile(BasePath + 'play_now.png');
+  TExistingUser := TBitmap.Create;    TExistingUser.LoadFromFile(BasePath + 'existing_user.png');
+  TLoginButton := TBitmap.Create;     TLoginButton.LoadFromFile(BasePath + 'login_button.png');
+  TPasswordBox := TBitmap.Create;     TPasswordBox.LoadFromFile(BasePath + 'password_box.png');
+  TUsernameBox := TBitmap.Create;     TUsernameBox.LoadFromFile(BasePath + 'username_box.png');
+  TClickToPlay := TBitmap.Create;     TClickToPlay.LoadFromFile(BasePath + 'click_to_play.png');
+  TTryAgain := TBitmap.Create;        TTryAgain.LoadFromFile(BasePath + 'try_again.png');
+  TMapIcon := TBitmap.Create;         TMapIcon.LoadFromFile(BasePath + 'map_icon.png');
+end;
+
+function TLoginManager.FindAndClick(Template: TBitmap): Boolean;
+var
+  P: TPoint;
+begin
+  // Region-based detection
+  Result := FVision.FindTemplateInRegion(Template, FClientRegion, 10, P);
+
+  if Result then
+  begin
+    Sleep(FRand.DecisionDelay);
+
+    if FMissClick.ShouldMiss then
+      FMissClick.DoMissClick(P)
+    else
+      MouseHumanMove(P.X, P.Y);
+
+    MouseHumanClick;
+    Sleep(FRand.ClusteredDelay(200, 0.3));
+  end;
+end;
+
+function TLoginManager.WaitForTemplate(Template: TBitmap; Timeout: Integer): Boolean;
+var
+  Start: Int64;
+  P: TPoint;
+begin
+  Start := GetTickCount64;
+  repeat
+    if FVision.FindTemplateInRegion(Template, FClientRegion, 10, P) then
+      Exit(True);
+    Sleep(200);
+  until GetTickCount64 - Start > Timeout;
+  Result := False;
+end;
+
+function TLoginManager.IsLoggedIn: Boolean;
+var
+  P: TPoint;
+begin
+  Result := FVision.FindTemplateInRegion(TMapIcon, FClientRegion, 10, P);
+
+  if Result then
+  begin
+    FState.SetBool('LoggedIn', True);
+    FLogger.Info('Login successful');
+  end;
+end;
+
+{--------------------------------}
+{ Constructor / Destructor }
+{--------------------------------}
+
+constructor TLoginManager.Create(Vision: TVisionDetector;
+                                 State: TGameStateManager;
+                                 Logger: TActionLogger;
+                                 Rand: TRandomizationEngine;
+                                 PatternBreaker: TPatternBreaker;
+                                 MouseIdle: TMouseIdleSimulation;
+                                 MissClick: TMissclickSimulator;
+                                 Attention: TAttentionSimulator;
+                                 TemplatePath: String;
+                                 ClientRegion: TRect);
+begin
+  FVision := Vision;
+  FState := State;
+  FLogger := Logger;
+  FRand := Rand;
+
+  FPatternBreaker := PatternBreaker;
+  FMouseIdle := MouseIdle;
+  FMissClick := MissClick;
+  FAttention := Attention;
+
+  FClientRegion := ClientRegion; // <-- important for multi-client region awareness
+
+  LoadTemplates(TemplatePath);
+end;
+
+destructor TLoginManager.Destroy;
+begin
+  TAcceptButton.Free;
+  TPlayNow.Free;
+  TExistingUser.Free;
+  TLoginButton.Free;
+  TPasswordBox.Free;
+  TUsernameBox.Free;
+  TClickToPlay.Free;
+  TTryAgain.Free;
+  TMapIcon.Free;
+  inherited;
+end;
+
+{--------------------------------}
+{ Login Logic }
+{--------------------------------}
+
+function TLoginManager.Login(Username, Password: String): Boolean;
+begin
+  FLogger.Info('Starting login process');
+  FState.SetString('Activity', 'LoggingIn');
+
+  FAttention.LookAround;
+  FMouseIdle.SmallIdle;
+
+  if FindAndClick(TAcceptButton) then
+    Sleep(FRand.HumanSleep(800,1500));
+
+  if FindAndClick(TPlayNow) then
+    Sleep(FRand.HumanSleep(1000,2000));
+
+  if FindAndClick(TExistingUser) then
+    Sleep(FRand.HumanSleep(800,1400));
+
+  if FindAndClick(TUsernameBox) then
+    HumanTypeText(Username);
+
+  if FindAndClick(TPasswordBox) then
+    HumanTypeText(Password);
+
+  if FindAndClick(TLoginButton) then
+    Sleep(FRand.HumanSleep(2000,3500));
+
+  if WaitForTemplate(TClickToPlay, 10000) then
+  begin
+    FindAndClick(TClickToPlay);
+    Sleep(FRand.HumanSleep(2000,4000));
+  end;
+
+  if WaitForTemplate(TTryAgain, 3000) then
+  begin
+    FLogger.Warning('Login failed, retrying');
+    FindAndClick(TTryAgain);
+  end;
+
+  Result := IsLoggedIn;
+  if Result then
+    FPatternBreaker.DoRandomBreak;
+end;
+
+end.
+
+
+
+// missclick_simulator.simba
+
+unit MissclickSimulator;
+
+interface
+
+uses
+  SysUtils, Types, StateManager, ActionLogger, RandomizationEngine;
+
+type
+  TMissclickType = (mtNearMiss, mtFarMiss, mtDoubleClick, mtDragError, mtMenuMiss);
+
+  TMissclickSimulator = class
+  private
+    FStateManager: TGameStateManager;
+    FLogger: TActionLogger;
+    FRandEngine: TRandomizationEngine;
+
+    FEnabled: Boolean;
+    FMissclickChance: Double;
+    FMissclickCount: Integer;
+
+    procedure ExecuteNearMiss(TargetX, TargetY: Integer);
+    procedure ExecuteFarMiss(TargetX, TargetY: Integer);
+    procedure ExecuteDoubleClick(TargetX, TargetY: Integer);
+    procedure ExecuteDragError(TargetX, TargetY: Integer);
+    procedure ExecuteMenuMiss(TargetX, TargetY: Integer);
+  public
+    constructor Create(StateManager: TGameStateManager;
+                       Logger: TActionLogger;
+                       RandEngine: TRandomizationEngine);
+    destructor Destroy; override;
+
+    // Core missclick simulation
+    function ShouldMissclick: Boolean;
+    procedure SimulateMissclick(TargetX, TargetY: Integer; MissType: TMissclickType);
+    procedure SimulateRandomMissclick(TargetX, TargetY: Integer);
+
+    // Enhanced click with potential missclick
+    procedure HumanClickWithMissclick(TargetX, TargetY: Integer);
+    procedure HumanRightClickWithMissclick(TargetX, TargetY: Integer);
+
+    // Configuration
+    procedure Enable(Enabled: Boolean);
+    procedure SetMissclickChance(Chance: Double);
+
+    // Statistics
+    function GetMissclickCount: Integer;
+    function GetMissclickRate: Double;
+  end;
+
+implementation
+
+uses
+  DateUtils, Math;
+
+{ TMissclickSimulator }
+
+constructor TMissclickSimulator.Create(StateManager: TGameStateManager;
+                                        Logger: TActionLogger;
+                                        RandEngine: TRandomizationEngine);
+begin
+  inherited Create;
+  FStateManager := StateManager;
+  FLogger := Logger;
+  FRandEngine := RandEngine;
+
+  FEnabled := True;
+  FMissclickChance := 0.03; // 3% chance
+  FMissclickCount := 0;
+
+  FLogger.Info('MissclickSimulator initialized');
+end;
+
+destructor TMissclickSimulator.Destroy;
+begin
+  FLogger.Info(Format('MissclickSimulator destroyed - Total missclicks: %d', [FMissclickCount]));
+  inherited;
+end;
+
+function TMissclickSimulator.ShouldMissclick: Boolean;
+var
+  FatigueMultiplier: Double;
+  AdjustedChance: Double;
+begin
+  if not FEnabled then
+  begin
+    Result := False;
+    Exit;
+  end;
+
+  // Fatigue increases missclick chance
+  FatigueMultiplier := 1.0 + (FRandEngine.GetFatigueLevel * 0.5);
+  AdjustedChance := FMissclickChance * FatigueMultiplier;
+
+  Result := FRandEngine.ShouldDoAction(AdjustedChance);
+end;
+
+procedure TMissclickSimulator.ExecuteNearMiss(TargetX, TargetY: Integer);
+var
+  MissX, MissY: Integer;
+  OffsetX, OffsetY: Integer;
+begin
+  // Click 5-15 pixels away
+  OffsetX := Random(5, 15) * IfThen(Random(2) = 0, 1, -1);
+  OffsetY := Random(5, 15) * IfThen(Random(2) = 0, 1, -1);
+
+  MissX := TargetX + OffsetX;
+  MissY := TargetY + OffsetY;
+
+  FLogger.Warning(Format('MISSCLICK: Near miss at (%d, %d), target was (%d, %d)',
+    [MissX, MissY, TargetX, TargetY]));
+
+  HumanClick(MissX, MissY);
+  Sleep(FRandEngine.HumanSleep(200, 500));
+
+  // Realize mistake and correct
+  FLogger.Debug('Correcting missclick...');
+  HumanClick(TargetX, TargetY);
+
+  Inc(FMissclickCount);
+  FStateManager.IncrementInt('TotalMissclicks');
+end;
+
+procedure TMissclickSimulator.ExecuteFarMiss(TargetX, TargetY: Integer);
+var
+  MissX, MissY: Integer;
+begin
+  // Click significantly off target (20-50 pixels)
+  MissX := TargetX + Random(20, 50) * IfThen(Random(2) = 0, 1, -1);
+  MissY := TargetY + Random(20, 50) * IfThen(Random(2) = 0, 1, -1);
+
+  FLogger.Warning(Format('MISSCLICK: Far miss at (%d, %d), target was (%d, %d)',
+    [MissX, MissY, TargetX, TargetY]));
+
+  HumanClick(MissX, MissY);
+  Sleep(FRandEngine.HumanSleep(300, 700));
+
+  // Pause (reaction time to realize error)
+  Sleep(FRandEngine.ThinkingPause);
+
+  // Correct
+  FLogger.Debug('Correcting far missclick...');
+  HumanClick(TargetX, TargetY);
+
+  Inc(FMissclickCount);
+  FStateManager.IncrementInt('TotalMissclicks');
+end;
+
+procedure TMissclickSimulator.ExecuteDoubleClick(TargetX, TargetY: Integer);
+begin
+  FLogger.Warning(Format('MISSCLICK: Accidental double-click at (%d, %d)', [TargetX, TargetY]));
+
+  HumanClick(TargetX, TargetY);
+  Sleep(FRandEngine.MicroPause);
+  HumanClick(TargetX, TargetY);
+
+  Inc(FMissclickCount);
+  FStateManager.IncrementInt('TotalMissclicks');
+end;
+
+procedure TMissclickSimulator.ExecuteDragError(TargetX, TargetY: Integer);
+var
+  DragEndX, DragEndY: Integer;
+begin
+  FLogger.Warning(Format('MISSCLICK: Accidental drag at (%d, %d)', [TargetX, TargetY]));
+
+  DragEndX := TargetX + Random(-10, 10);
+  DragEndY := TargetY + Random(-10, 10);
+
+  // Accidental drag
+  HumanDrag(TargetX, TargetY, DragEndX, DragEndY);
+  Sleep(FRandEngine.HumanSleep(200, 500));
+
+  // Click correctly
+  HumanClick(TargetX, TargetY);
+
+  Inc(FMissclickCount);
+  FStateManager.IncrementInt('TotalMissclicks');
+end;
+
+procedure TMissclickSimulator.ExecuteMenuMiss(TargetX, TargetY: Integer);
+begin
+  FLogger.Warning(Format('MISSCLICK: Right-click menu miss at (%d, %d)', [TargetX, TargetY]));
+
+  // Right-click
+  HumanRightClick(TargetX, TargetY);
+  Sleep(FRandEngine.HumanSleep(150, 350));
+
+  // Click wrong menu option (click slightly off)
+  HumanClick(TargetX + Random(-5, 5), TargetY + 30 + Random(-5, 5));
+  Sleep(FRandEngine.HumanSleep(200, 400));
+
+  // Press ESC to close any unwanted action
+  HumanPressEscape();
+  Sleep(FRandEngine.HumanSleep(100, 300));
+
+  // Do it correctly
+  HumanRightClick(TargetX, TargetY);
+  Sleep(FRandEngine.HumanSleep(100, 250));
+  HumanClick(TargetX, TargetY + 17); // Correct menu option
+
+  Inc(FMissclickCount);
+  FStateManager.IncrementInt('TotalMissclicks');
+end;
+
+procedure TMissclickSimulator.SimulateMissclick(TargetX, TargetY: Integer; MissType: TMissclickType);
+begin
+  case MissType of
+    mtNearMiss: ExecuteNearMiss(TargetX, TargetY);
+    mtFarMiss: ExecuteFarMiss(TargetX, TargetY);
+    mtDoubleClick: ExecuteDoubleClick(TargetX, TargetY);
+    mtDragError: ExecuteDragError(TargetX, TargetY);
+    mtMenuMiss: ExecuteMenuMiss(TargetX, TargetY);
+  end;
+end;
+
+procedure TMissclickSimulator.SimulateRandomMissclick(TargetX, TargetY: Integer);
+var
+  MissType: TMissclickType;
+  TypeWeights: array[0..4] of Integer;
+  SelectedType: Integer;
+begin
+  // Weight distribution: Near miss most common, far miss and menu miss rare
+  TypeWeights[0] := 50; // Near miss
+  TypeWeights[1] := 15; // Far miss
+  TypeWeights[2] := 20; // Double click
+  TypeWeights[3] := 10; // Drag error
+  TypeWeights[4] := 5;  // Menu miss
+
+  SelectedType := FRandEngine.WeightedRandom(TypeWeights);
+  MissType := TMissclickType(SelectedType);
+
+  SimulateMissclick(TargetX, TargetY, MissType);
+end;
+
+procedure TMissclickSimulator.HumanClickWithMissclick(TargetX, TargetY: Integer);
+begin
+  if ShouldMissclick then
+    SimulateRandomMissclick(TargetX, TargetY)
+  else
+    HumanClick(TargetX, TargetY);
+end;
+
+procedure TMissclickSimulator.HumanRightClickWithMissclick(TargetX, TargetY: Integer);
+begin
+  if ShouldMissclick then
+    ExecuteMenuMiss(TargetX, TargetY)
+  else
+    HumanRightClick(TargetX, TargetY);
+end;
+
+procedure TMissclickSimulator.Enable(Enabled: Boolean);
+begin
+  FEnabled := Enabled;
+  FLogger.Info(Format('Missclick simulator %s', [IfThen(Enabled, 'enabled', 'disabled')]));
+end;
+
+procedure TMissclickSimulator.SetMissclickChance(Chance: Double);
+begin
+  FMissclickChance := Chance;
+  FLogger.Debug(Format('Missclick chance set to %.3f', [Chance]));
+end;
+
+function TMissclickSimulator.GetMissclickCount: Integer;
+begin
+  Result := FMissclickCount;
+end;
+
+function TMissclickSimulator.GetMissclickRate: Double;
+var
+  TotalClicks: Integer;
+begin
+  TotalClicks := FStateManager.GetInt('TotalClicks', 0);
+
+  if TotalClicks > 0 then
+    Result := (FMissclickCount / TotalClicks) * 100.0
+  else
+    Result := 0.0;
+end;
+
+end.
+
+unit MouseHuman;
+
+interface
+
+procedure SetRegion(X, Y, Width, Height: Integer);
+procedure MoveMouseHuman(TargetX, TargetY: Integer);
+procedure HumanClick(X, Y: Integer);
+procedure HumanRightClick(X, Y: Integer);
+procedure MoveMouseHumanOvershoot(X, Y: Integer);
+procedure HumanDrag(x1, y1, x2, y2: Integer);
+
+implementation
+
+uses
+  Windows, SysUtils, Math;
+
+var
+  RegionX, RegionY, RegionWidth, RegionHeight: Integer;
+
+procedure SetRegion(X, Y, Width, Height: Integer);
+begin
+  RegionX := X;
+  RegionY := Y;
+  RegionWidth := Width;
+  RegionHeight := Height;
+end;
+
+// Clamp function to keep mouse inside region
+function ClampToRegion(X, Y: Integer): TPoint;
+begin
+  Result.X := Max(RegionX, Min(X, RegionX + RegionWidth - 1));
+  Result.Y := Max(RegionY, Min(Y, RegionY + RegionHeight - 1));
+end;
+
+procedure MoveMouseHuman(TargetX, TargetY: Integer);
+var
+  StartX, StartY, Ctrl1X, Ctrl1Y, Ctrl2X, Ctrl2Y, Steps, i, X, Y: Integer;
+  t, easedT: Double;
+  pt: TPoint;
+begin
+  // Clamp target to region
+  pt := ClampToRegion(TargetX, TargetY);
+  TargetX := pt.X;
+  TargetY := pt.Y;
+
+  GetCursorPos(StartX, StartY);
+
+  Steps := Random(35, 80);
+
+  // Bezier curve control points
+  Ctrl1X := StartX + Random(-120, 120);
+  Ctrl1Y := StartY + Random(-120, 120);
+
+  Ctrl2X := TargetX + Random(-120, 120);
+  Ctrl2Y := TargetY + Random(-120, 120);
+
+  for i := 0 to Steps do
+  begin
+    t := i / Steps;
+    easedT := t * t * (3 - 2 * t); // Smoothstep easing
+
+    // Cubic Bezier curve
+    X := Round(
+      Power(1 - easedT, 3) * StartX +
+      3 * Power(1 - easedT, 2) * easedT * Ctrl1X +
+      3 * (1 - easedT) * Power(easedT, 2) * Ctrl2X +
+      Power(easedT, 3) * TargetX
+    );
+
+    Y := Round(
+      Power(1 - easedT, 3) * StartY +
+      3 * Power(1 - easedT, 2) * easedT * Ctrl1Y +
+      3 * (1 - easedT) * Power(easedT, 2) * Ctrl2Y +
+      Power(easedT, 3) * TargetY
+    );
+
+    // Micro jitter for human-like movement
+    X := X + Random(-1, 1);
+    Y := Y + Random(-1, 1);
+
+    // Clamp to region
+    pt := ClampToRegion(X, Y);
+    SetCursorPos(pt.X, pt.Y);
+
+    Sleep(Random(4, 9));
+  end;
+end;
+
+procedure HumanClick(X, Y: Integer);
+var
+  pt: TPoint;
+begin
+  pt := ClampToRegion(X, Y);
+  MoveMouseHuman(pt.X, pt.Y);
+
+  Sleep(Random(51, 151));
+  mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+  Sleep(Random(33, 99));
+  mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+  Sleep(Random(43, 158));
+end;
+
+procedure HumanRightClick(X, Y: Integer);
+var
+  pt: TPoint;
+begin
+  pt := ClampToRegion(X, Y);
+  MoveMouseHuman(pt.X, pt.Y);
+
+  Sleep(Random(60, 140));
+  mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0);
+  Sleep(Random(40, 90));
+  mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0);
+  Sleep(Random(50, 150));
+end;
+
+procedure MoveMouseHumanOvershoot(X, Y: Integer);
+var
+  pt: TPoint;
+begin
+  pt := ClampToRegion(X, Y);
+  
+  // 20% chance to overshoot
+  if Random(0, 100) < 20 then
+    MoveMouseHuman(pt.X + Random(-15, 15), pt.Y + Random(-15, 15));
+  
+  MoveMouseHuman(pt.X, pt.Y);
+end;
+
+procedure HumanDrag(x1, y1, x2, y2: Integer);
+var
+  pt1, pt2: TPoint;
+begin
+  pt1 := ClampToRegion(x1, y1);
+  pt2 := ClampToRegion(x2, y2);
+  
+  MoveMouseHuman(pt1.X, pt1.Y);
+  Sleep(Random(40, 100));
+  
+  mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+  MoveMouseHuman(pt2.X, pt2.Y);
+  Sleep(Random(30, 80));
+  
+  mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+end;
+
+end.
+
+// mouse_idle_simulation.simba
+
+unit MouseIdleSimulation;
+
+interface
+
+uses
+  SysUtils, Types, StateManager, ActionLogger, RandomizationEngine;
+
+type
+  TIdleMouseBehavior = (imbStationary, imbMicroMovements, imbWander, imbCircle, imbFidget);
+
+  TMouseIdleSimulation = class
+  private
+    FStateManager: TGameStateManager;
+    FLogger: TActionLogger;
+    FRandEngine: TRandomizationEngine;
+
+    FEnabled: Boolean;
+    FIdleThresholdMS: Integer;
+    FLastMouseMove: TDateTime;
+    FLastIdleSimulation: TDateTime;
+
+    procedure SimulateMicroMovements;
+    procedure SimulateWander;
+    procedure SimulateCircle;
+    procedure SimulateFidget;
+  public
+    constructor Create(StateManager: TGameStateManager;
+                       Logger: TActionLogger;
+                       RandEngine: TRandomizationEngine);
+    destructor Destroy; override;
+
+    // Core idle simulation
+    procedure UpdateLastMouseMove;
+    function GetIdleTime: Int64;
+    function ShouldSimulateIdle: Boolean;
+    procedure SimulateIdleBehavior;
+
+    // Specific behaviors
+    procedure RandomMouseMovement;
+    procedure HoverOverGameElement;
+    procedure CheckMinimapIdle;
+    procedure ReadChatIdle;
+
+    // Configuration
+    procedure Enable(Enabled: Boolean);
+    procedure SetIdleThreshold(ThresholdMS: Integer);
+
+    // Integration with waiting
+    procedure IdleWhileWaiting(WaitTimeMS: Integer);
+  end;
+
+implementation
+
+uses
+  DateUtils, Math, Windows;
+
+{ TMouseIdleSimulation }
+
+constructor TMouseIdleSimulation.Create(StateManager: TGameStateManager;
+                                         Logger: TActionLogger;
+                                         RandEngine: TRandomizationEngine);
+begin
+  inherited Create;
+  FStateManager := StateManager;
+  FLogger := Logger;
+  FRandEngine := RandEngine;
+
+  FEnabled := True;
+  FIdleThresholdMS := 3000; // 3 seconds
+  FLastMouseMove := Now;
+  FLastIdleSimulation := Now;
+
+  FLogger.Info('MouseIdleSimulation initialized');
+end;
+
+destructor TMouseIdleSimulation.Destroy;
+begin
+  FLogger.Info('MouseIdleSimulation destroyed');
+  inherited;
+end;
+
+procedure TMouseIdleSimulation.UpdateLastMouseMove;
+begin
+  FLastMouseMove := Now;
+end;
+
+function TMouseIdleSimulation.GetIdleTime: Int64;
+begin
+  Result := MilliSecondsBetween(Now, FLastMouseMove);
+end;
+
+function TMouseIdleSimulation.ShouldSimulateIdle: Boolean;
+var
+  IdleTime, TimeSinceLastSim: Int64;
+begin
+  Result := False;
+
+  if not FEnabled then
+    Exit;
+
+  IdleTime := GetIdleTime;
+  TimeSinceLastSim := MilliSecondsBetween(Now, FLastIdleSimulation);
+
+  // Simulate if idle for threshold time AND haven't simulated recently
+  Result := (IdleTime >= FIdleThresholdMS) and (TimeSinceLastSim >= 2000);
+end;
+
+procedure TMouseIdleSimulation.SimulateMicroMovements;
+var
+  CurrentX, CurrentY: Integer;
+  i, MoveCount: Integer;
+begin
+  GetCursorPos(CurrentX, CurrentY);
+  MoveCount := Random(2, 5);
+
+  FLogger.Debug(Format('Simulating micro movements (%d moves)', [MoveCount]));
+
+  for i := 1 to MoveCount do
+  begin
+    MoveMouseHuman(
+      CurrentX + Random(-3, 3),
+      CurrentY + Random(-3, 3)
+    );
+    Sleep(FRandEngine.HumanSleep(50, 200));
+  end;
+
+  UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.SimulateWander;
+var
+  CurrentX, CurrentY: Integer;
+  TargetX, TargetY: Integer;
+begin
+  GetCursorPos(CurrentX, CurrentY);
+
+  // Wander within 100 pixels
+  TargetX := CurrentX + Random(-100, 100);
+  TargetY := CurrentY + Random(-100, 100);
+
+  // Keep within screen bounds (assuming 1920x1080)
+  TargetX := Max(50, Min(1870, TargetX));
+  TargetY := Max(50, Min(1030, TargetY));
+
+  FLogger.Debug(Format('Mouse wandering to (%d, %d)', [TargetX, TargetY]));
+
+  MoveMouseHuman(TargetX, TargetY);
+  Sleep(FRandEngine.HumanSleep(500, 1500));
+
+  UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.SimulateCircle;
+var
+  CenterX, CenterY: Integer;
+  Radius, Angle: Integer;
+  Steps, i: Integer;
+  X, Y: Integer;
+begin
+  GetCursorPos(CenterX, CenterY);
+  Radius := Random(30, 60);
+  Steps := Random(8, 16);
+
+  FLogger.Debug('Simulating circular mouse movement');
+
+  for i := 0 to Steps do
+  begin
+    Angle := (360 div Steps) * i;
+    X := CenterX + Round(Radius * Cos(Angle * Pi / 180));
+    Y := CenterY + Round(Radius * Sin(Angle * Pi / 180));
+
+    MoveMouseHuman(X, Y);
+    Sleep(FRandEngine.HumanSleep(50, 150));
+  end;
+
+  UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.SimulateFidget;
+var
+  i, FidgetCount: Integer;
+  Direction: Integer;
+begin
+  FidgetCount := Random(3, 7);
+
+  FLogger.Debug(Format('Simulating fidget (%d movements)', [FidgetCount]));
+
+  for i := 1 to FidgetCount do
+  begin
+    Direction := Random(0, 4);
+
+    case Direction of
+      0: MoveMouseHumanOvershoot(Mouse.GetPosition.X + Random(5, 15), Mouse.GetPosition.Y);
+      1: MoveMouseHumanOvershoot(Mouse.GetPosition.X - Random(5, 15), Mouse.GetPosition.Y);
+      2: MoveMouseHumanOvershoot(Mouse.GetPosition.X, Mouse.GetPosition.Y + Random(5, 15));
+      3: MoveMouseHumanOvershoot(Mouse.GetPosition.X, Mouse.GetPosition.Y - Random(5, 15));
+    end;
+
+    Sleep(FRandEngine.HumanSleep(100, 300));
+  end;
+
+  UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.SimulateIdleBehavior;
+var
+  BehaviorChoice: Integer;
+begin
+  if not ShouldSimulateIdle then
+    Exit;
+
+  BehaviorChoice := FRandEngine.WeightedRandom([40, 25, 15, 10, 10]);
+
+  case BehaviorChoice of
+    0: SimulateMicroMovements;
+    1: SimulateWander;
+    2: HoverOverGameElement;
+    3: SimulateCircle;
+    4: SimulateFidget;
+  end;
+
+  FLastIdleSimulation := Now;
+  FStateManager.SetString('LastIdleBehavior', IntToStr(BehaviorChoice));
+end;
+
+procedure TMouseIdleSimulation.RandomMouseMovement;
+var
+  TargetX, TargetY: Integer;
+begin
+  TargetX := Random(200, 1720);
+  TargetY := Random(100, 980);
+
+  FLogger.Debug(Format('Random mouse movement to (%d, %d)', [TargetX, TargetY]));
+
+  MoveMouseHuman(TargetX, TargetY);
+  Sleep(FRandEngine.HumanSleep(200, 800));
+
+  UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.HoverOverGameElement;
+var
+  GameElements: array[0..4] of TPoint;
+  SelectedElement: TPoint;
+begin
+  // Define common game element positions
+  GameElements[0] := Point(1400, 100);  // Minimap
+  GameElements[1] := Point(1300, 300);  // Inventory
+  GameElements[2] := Point(100, 100);   // Prayer/Stats
+  GameElements[3] := Point(200, 900);   // Chat
+  GameElements[4] := Point(900, 500);   // Game viewport center
+
+  SelectedElement := GameElements[Random(0, 5)];
+
+  FLogger.Debug(Format('Hovering over game element at (%d, %d)', [SelectedElement.X, SelectedElement.Y]));
+
+  MoveMouseHuman(
+    SelectedElement.X + Random(-20, 20),
+    SelectedElement.Y + Random(-20, 20)
+  );
+
+  Sleep(FRandEngine.HumanSleep(500, 2000));
+
+  UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.CheckMinimapIdle;
+begin
+  FLogger.Debug('Idle: checking minimap');
+
+  MoveMouseHuman(
+    1400 + Random(-30, 30),
+    100 + Random(-30, 30)
+  );
+
+  Sleep(FRandEngine.HumanSleep(800, 2000));
+
+  UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.ReadChatIdle;
+begin
+  FLogger.Debug('Idle: reading chat');
+
+  MoveMouseHuman(
+    200 + Random(-50, 50),
+    900 + Random(-30, 30)
+  );
+
+  Sleep(FRandEngine.HumanSleep(1000, 3000));
+
+  UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.Enable(Enabled: Boolean);
+begin
+  FEnabled := Enabled;
+  FLogger.Info(Format('Mouse idle simulation %s', [IfThen(Enabled, 'enabled', 'disabled')]));
+end;
+
+procedure TMouseIdleSimulation.SetIdleThreshold(ThresholdMS: Integer);
+begin
+  FIdleThresholdMS := ThresholdMS;
+  FLogger.Debug(Format('Idle threshold set to %d ms', [ThresholdMS]));
+end;
+
+procedure TMouseIdleSimulation.IdleWhileWaiting(WaitTimeMS: Integer);
+var
+  ElapsedMS: Int64;
+  StartTime: TDateTime;
+  NextIdleCheck: TDateTime;
+begin
+  StartTime := Now;
+  NextIdleCheck := IncMilliSecond(Now, FRandEngine.HumanSleep(1000, 3000));
+
+  FLogger.Debug(Format('Idle waiting for %d ms with mouse simulation', [WaitTimeMS]));
+
+  while True do
+  begin
+    ElapsedMS := MilliSecondsBetween(Now, StartTime);
+
+    if ElapsedMS >= WaitTimeMS then
+      Break;
+
+    // Periodically simulate idle behavior
+    if Now >= NextIdleCheck then
+    begin
+      if FRandEngine.ShouldDoAction(0.7) then // 70% chance
+        SimulateIdleBehavior;
+
+      NextIdleCheck := IncMilliSecond(Now, FRandEngine.HumanSleep(2000, 5000));
+    end;
+
+    Sleep(100);
+  end;
+end;
+
+end.
+
+// pattern_breaker.simba
+
+unit PatternBreaker;
+
+interface
+
+uses
+  SysUtils, Classes, Generics.Collections, StateManager, ActionLogger, RandomizationEngine;
+
+type
+  TActionPattern = record
+    ActionName: String;
+    Timestamp: TDateTime;
+    Duration: Integer;
+    SequenceID: Integer;
+  end;
+
+  TPatternBreaker = class
+  private
+    FStateManager: TGameStateManager;
+    FLogger: TActionLogger;
+    FRandEngine: TRandomizationEngine;
+
+    FActionHistory: TList<TActionPattern>;
+    FMaxHistorySize: Integer;
+    FCurrentSequenceID: Integer;
+
+    FPatternDetectionThreshold: Integer;
+    FBreakPatternChance: Double;
+
+    function DetectRepetitivePattern(const ActionName: String): Boolean;
+    function GetActionFrequency(const ActionName: String; WithinMS: Integer): Integer;
+    procedure InsertRandomAction(const CurrentAction: String);
+  public
+    constructor Create(StateManager: TGameStateManager;
+                       Logger: TActionLogger;
+                       RandEngine: TRandomizationEngine);
+    destructor Destroy; override;
+
+    // Core pattern breaking
+    procedure RecordAction(const ActionName: String; Duration: Integer = 0);
+    function ShouldBreakPattern(const ActionName: String): Boolean;
+    procedure BreakPattern(const CurrentAction: String);
+
+    // Randomization strategies
+    procedure RandomizeActionOrder(var Actions: TArray<String>);
+    function GetRandomizedDelay(BaseDelayMS: Integer): Integer;
+    procedure InsertIdlePause;
+    procedure ShuffleInventoryInteraction;
+
+    // Detection avoidance
+    function IsActionTooFrequent(const ActionName: String; MinIntervalMS: Integer): Boolean;
+    procedure EnforceMinimumInterval(const ActionName: String; MinIntervalMS: Integer);
+
+    // Configuration
+    procedure SetPatternDetectionThreshold(Threshold: Integer);
+    procedure SetBreakPatternChance(Chance: Double);
+
+    // Statistics
+    function GetActionCount(const ActionName: String): Integer;
+    function GetAverageTimeBetweenActions(const ActionName: String): Integer;
+    procedure SavePatternReport(const FileName: String);
+  end;
+
+implementation
+
+uses
+  DateUtils, Math;
+
+{ TPatternBreaker }
+
+constructor TPatternBreaker.Create(StateManager: TGameStateManager;
+                                    Logger: TActionLogger;
+                                    RandEngine: TRandomizationEngine);
+begin
+  inherited Create;
+  FStateManager := StateManager;
+  FLogger := Logger;
+  FRandEngine := RandEngine;
+
+  FActionHistory := TList<TActionPattern>.Create;
+  FMaxHistorySize := 100;
+  FCurrentSequenceID := 0;
+
+  FPatternDetectionThreshold := 5; // Detect after 5 repetitions
+  FBreakPatternChance := 0.15; // 15% chance to break pattern
+
+  FLogger.Info('PatternBreaker initialized');
+end;
+
+destructor TPatternBreaker.Destroy;
+begin
+  FActionHistory.Free;
+  FLogger.Info('PatternBreaker destroyed');
+  inherited;
+end;
+
+function TPatternBreaker.DetectRepetitivePattern(const ActionName: String): Boolean;
+var
+  i, ConsecutiveCount, RecentCount: Integer;
+  LastAction: String;
+begin
+  Result := False;
+  ConsecutiveCount := 0;
+  RecentCount := 0;
+  LastAction := '';
+
+  // Check for consecutive identical actions
+  for i := FActionHistory.Count - 1 downto Max(0, FActionHistory.Count - 20) do
+  begin
+    if FActionHistory[i].ActionName = ActionName then
+    begin
+      Inc(RecentCount);
+
+      if LastAction = ActionName then
+        Inc(ConsecutiveCount)
+      else
+        ConsecutiveCount := 1;
+
+      LastAction := FActionHistory[i].ActionName;
+    end;
+  end;
+
+  // Pattern detected if too many consecutive or recent identical actions
+  Result := (ConsecutiveCount >= FPatternDetectionThreshold) or
+            (RecentCount >= FPatternDetectionThreshold * 2);
+
+  if Result then
+    FLogger.Debug(Format('Repetitive pattern detected for "%s" (consecutive: %d, recent: %d)',
+      [ActionName, ConsecutiveCount, RecentCount]));
+end;
+
+function TPatternBreaker.GetActionFrequency(const ActionName: String; WithinMS: Integer): Integer;
+var
+  i: Integer;
+  CutoffTime: TDateTime;
+begin
+  Result := 0;
+  CutoffTime := IncMilliSecond(Now, -WithinMS);
+
+  for i := FActionHistory.Count - 1 downto 0 do
+  begin
+    if FActionHistory[i].Timestamp < CutoffTime then
+      Break;
+
+    if FActionHistory[i].ActionName = ActionName then
+      Inc(Result);
+  end;
+end;
+
+procedure TPatternBreaker.InsertRandomAction(const CurrentAction: String);
+var
+  RandomActions: TArray<String>;
+  SelectedAction: String;
+begin
+  // Define pool of random "natural" actions
+  SetLength(RandomActions, 6);
+  RandomActions[0] := 'CheckSkills';
+  RandomActions[1] := 'MoveCamera';
+  RandomActions[2] := 'CheckInventory';
+  RandomActions[3] := 'HoverMouse';
+  RandomActions[4] := 'CheckMinimap';
+  RandomActions[5] := 'IdlePause';
+
+  SelectedAction := FRandEngine.RandomChoice(RandomActions);
+
+  FLogger.Info(Format('Breaking pattern: inserting "%s" before "%s"', [SelectedAction, CurrentAction]));
+
+  case SelectedAction of
+    'CheckSkills':
+      begin
+        HumanPressKey(VK_F1); // Stats tab
+        Sleep(FRandEngine.HumanSleep(500, 1500));
+        HumanPressKey(VK_ESCAPE);
+      end;
+
+    'MoveCamera':
+      begin
+        // Random camera movement
+        if FRandEngine.ShouldDoAction(0.5) then
+        begin
+          KeyDown(VK_LEFT);
+          Sleep(FRandEngine.HumanSleep(200, 600));
+          KeyUp(VK_LEFT);
+        end
+        else
+        begin
+          KeyDown(VK_RIGHT);
+          Sleep(FRandEngine.HumanSleep(200, 600));
+          KeyUp(VK_RIGHT);
+        end;
+      end;
+
+    'CheckInventory':
+      begin
+        HumanPressKey(VK_ESCAPE); // Inventory tab
+        Sleep(FRandEngine.HumanSleep(300, 800));
+      end;
+
+    'HoverMouse':
+      begin
+        MoveMouseHuman(
+          Random(300, 700),
+          Random(200, 500)
+        );
+        Sleep(FRandEngine.HumanSleep(200, 600));
+      end;
+
+    'CheckMinimap':
+      begin
+        // Look at minimap area
+        MoveMouseHuman(
+          1400 + Random(-20, 20),
+          100 + Random(-20, 20)
+        );
+        Sleep(FRandEngine.HumanSleep(300, 900));
+      end;
+
+    'IdlePause':
+      begin
+        Sleep(FRandEngine.ThinkingPause);
+      end;
+  end;
+
+  RecordAction(SelectedAction, 0);
+end;
+
+procedure TPatternBreaker.RecordAction(const ActionName: String; Duration: Integer);
+var
+  Pattern: TActionPattern;
+begin
+  Pattern.ActionName := ActionName;
+  Pattern.Timestamp := Now;
+  Pattern.Duration := Duration;
+  Pattern.SequenceID := FCurrentSequenceID;
+
+  FActionHistory.Add(Pattern);
+
+  // Trim history if too large
+  while FActionHistory.Count > FMaxHistorySize do
+    FActionHistory.Delete(0);
+
+  Inc(FCurrentSequenceID);
+
+  FStateManager.SetString('LastAction', ActionName);
+  FStateManager.SetInt('ActionSequenceID', FCurrentSequenceID);
+end;
+
+function TPatternBreaker.ShouldBreakPattern(const ActionName: String): Boolean;
+var
+  IsRepetitive: Boolean;
+  FatigueBonus: Double;
+begin
+  IsRepetitive := DetectRepetitivePattern(ActionName);
+
+  // Fatigue increases pattern-breaking chance
+  FatigueBonus := FRandEngine.GetFatigueLevel * 0.1;
+
+  Result := IsRepetitive and FRandEngine.ShouldDoAction(FBreakPatternChance + FatigueBonus);
+end;
+
+procedure TPatternBreaker.BreakPattern(const CurrentAction: String);
+begin
+  FLogger.LogAction('BreakPattern', Format('Breaking pattern before "%s"', [CurrentAction]));
+
+  // Choose random pattern-breaking strategy
+  case Random(0, 3) of
+    0: InsertRandomAction(CurrentAction);
+    1: InsertIdlePause;
+    2: ShuffleInventoryInteraction;
+  end;
+end;
+
+procedure TPatternBreaker.RandomizeActionOrder(var Actions: TArray<String>);
+var
+  i, j: Integer;
+  Temp: String;
+begin
+  // Fisher-Yates shuffle
+  for i := High(Actions) downto 1 do
+  begin
+    j := Random(0, i + 1);
+    Temp := Actions[i];
+    Actions[i] := Actions[j];
+    Actions[j] := Temp;
+  end;
+
+  FLogger.Debug('Action order randomized');
+end;
+
+function TPatternBreaker.GetRandomizedDelay(BaseDelayMS: Integer): Integer;
+var
+  Variance: Double;
+begin
+  // Add 10-30% variance to base delay
+  Variance := 0.1 + (Random * 0.2);
+  Result := FRandEngine.RandomDeviation(BaseDelayMS, Variance);
+end;
+
+procedure TPatternBreaker.InsertIdlePause;
+var
+  PauseDuration: Integer;
+begin
+  PauseDuration := FRandEngine.HumanSleep(1000, 4000);
+  FLogger.Debug(Format('Inserting idle pause: %d ms', [PauseDuration]));
+  Sleep(PauseDuration);
+  RecordAction('IdlePause', PauseDuration);
+end;
+
+procedure TPatternBreaker.ShuffleInventoryInteraction;
+begin
+  FLogger.Debug('Shuffling inventory interaction');
+
+  // Random inventory hover
+  MoveMouseHuman(
+    1200 + Random(0, 150),
+    300 + Random(0, 200)
+  );
+  Sleep(FRandEngine.HumanSleep(200, 600));
+
+  RecordAction('InventoryHover', 0);
+end;
+
+function TPatternBreaker.IsActionTooFrequent(const ActionName: String; MinIntervalMS: Integer): Boolean;
+var
+  Frequency: Integer;
+begin
+  Frequency := GetActionFrequency(ActionName, MinIntervalMS);
+  Result := Frequency > 0;
+end;
+
+procedure TPatternBreaker.EnforceMinimumInterval(const ActionName: String; MinIntervalMS: Integer);
+var
+  i: Integer;
+  LastActionTime: TDateTime;
+  TimeSinceLast: Int64;
+  WaitTime: Integer;
+begin
+  // Find last occurrence of this action
+  LastActionTime := 0;
+  for i := FActionHistory.Count - 1 downto 0 do
+  begin
+    if FActionHistory[i].ActionName = ActionName then
+    begin
+      LastActionTime := FActionHistory[i].Timestamp;
+      Break;
+    end;
+  end;
+
+  if LastActionTime > 0 then
+  begin
+    TimeSinceLast := MilliSecondsBetween(Now, LastActionTime);
+
+    if TimeSinceLast < MinIntervalMS then
+    begin
+      WaitTime := MinIntervalMS - TimeSinceLast;
+      FLogger.Debug(Format('Enforcing minimum interval for "%s": waiting %d ms', [ActionName, WaitTime]));
+      Sleep(WaitTime + FRandEngine.HumanSleep(0, 500));
+    end;
+  end;
+end;
+
+procedure TPatternBreaker.SetPatternDetectionThreshold(Threshold: Integer);
+begin
+  FPatternDetectionThreshold := Threshold;
+  FLogger.Debug(Format('Pattern detection threshold set to %d', [Threshold]));
+end;
+
+procedure TPatternBreaker.SetBreakPatternChance(Chance: Double);
+begin
+  FBreakPatternChance := Chance;
+  FLogger.Debug(Format('Break pattern chance set to %.2f', [Chance]));
+end;
+
+function TPatternBreaker.GetActionCount(const ActionName: String): Integer;
+var
+  i: Integer;
+begin
+  Result := 0;
+  for i := 0 to FActionHistory.Count - 1 do
+    if FActionHistory[i].ActionName = ActionName then
+      Inc(Result);
+end;
+
+function TPatternBreaker.GetAverageTimeBetweenActions(const ActionName: String): Integer;
+var
+  i, Count: Integer;
+  LastTime: TDateTime;
+  TotalInterval: Int64;
+begin
+  Result := 0;
+  Count := 0;
+  LastTime := 0;
+  TotalInterval := 0;
+
+  for i := 0 to FActionHistory.Count - 1 do
+  begin
+    if FActionHistory[i].ActionName = ActionName then
+    begin
+      if LastTime > 0 then
+      begin
+        TotalInterval := TotalInterval + MilliSecondsBetween(FActionHistory[i].Timestamp, LastTime);
+        Inc(Count);
+      end;
+      LastTime := FActionHistory[i].Timestamp;
+    end;
+  end;
+
+  if Count > 0 then
+    Result := TotalInterval div Count;
+end;
+
+procedure TPatternBreaker.SavePatternReport(const FileName: String);
+var
+  Report: TStringList;
+  i: Integer;
+  UniqueActions: TStringList;
+  Action: String;
+begin
+  Report := TStringList.Create;
+  UniqueActions := TStringList.Create;
+  try
+    Report.Add('═══════════════════════════════════════════════════════════');
+    Report.Add('Pattern Analysis Report');
+    Report.Add('═══════════════════════════════════════════════════════════');
+    Report.Add(Format('Total Actions Recorded: %d', [FActionHistory.Count]));
+    Report.Add('');
+
+    // Get unique actions
+    for i := 0 to FActionHistory.Count - 1 do
+    begin
+      Action := FActionHistory[i].ActionName;
+      if UniqueActions.IndexOf(Action) = -1 then
+        UniqueActions.Add(Action);
+    end;
+
+    Report.Add('Action Statistics:');
+    for i := 0 to UniqueActions.Count - 1 do
+    begin
+      Action := UniqueActions[i];
+      Report.Add(Format('  %-20s | Count: %5d | Avg Interval: %6d ms',
+        [Action, GetActionCount(Action), GetAverageTimeBetweenActions(Action)]));
+    end;
+
+    Report.Add('═══════════════════════════════════════════════════════════');
+    Report.SaveToFile(FileName);
+    FLogger.Info(Format('Pattern report saved to %s', [FileName]));
+  finally
+    Report.Free;
+    UniqueActions.Free;
+  end;
+end;
+
+end.
+
+// pixel_watcher.simba
+
+unit PixelWatcher;
+
+interface
+
+uses
+  SysUtils, Classes, Types, Graphics, Generics.Collections,
+  VisionDetector, StateManager, ActionLogger, RandomizationEngine;
+
+type
+  TWatchRegion = record
+    Name: String;
+    X, Y: Integer;
+    Width, Height: Integer;
+    Active: Boolean;
+  end;
+
+  TPixelChangeEvent = procedure(const RegionName: String; OldColor, NewColor: TColor) of object;
+  TTemplateAppearEvent = procedure(const RegionName: String; const TemplateName: String) of object;
+
+  TPixelWatcher = class
+  private
+    FVisionDetector: TVisionDetector;
+    FStateManager: TGameStateManager;
+    FLogger: TActionLogger;
+    FRandEngine: TRandomizationEngine;
+
+    FWatchRegions: TList<TWatchRegion>;
+    FRegionStates: TDictionary<String, TColor>;
+    FTemplateCache: TDictionary<String, TBitmap>;
+
+    FMonitoring: Boolean;
+    FCheckIntervalMS: Integer;
+    FDebounceMS: Integer;
+
+    FOnPixelChange: TPixelChangeEvent;
+    FOnTemplateAppear: TTemplateAppearEvent;
+    FOnTemplateDisappear: TTemplateAppearEvent;
+
+    function GetRegionColor(const Region: TWatchRegion; const WindowTitle: String): TColor;
+    function HasRegionChanged(const RegionName: String; CurrentColor: TColor): Boolean;
+  public
+    constructor Create(VisionDetector: TVisionDetector;
+                       StateManager: TGameStateManager;
+                       Logger: TActionLogger;
+                       RandEngine: TRandomizationEngine);
+    destructor Destroy; override;
+
+    // Region management
+    procedure AddWatchRegion(const Name: String; X, Y, Width, Height: Integer);
+    procedure RemoveWatchRegion(const Name: String);
+    procedure EnableRegion(const RegionName: String; Enable: Boolean);
+    procedure ClearAllRegions;
+
+    // Template management
+    procedure LoadTemplate(const Name: String; Template: TBitmap);
+    procedure UnloadTemplate(const Name: String);
+
+    // Monitoring control
+    procedure StartMonitoring(CheckIntervalMS: Integer = 500);
+    procedure StopMonitoring;
+    function IsMonitoring: Boolean;
+    procedure SetDebounceTime(MS: Integer);
+
+    // Manual checks
+    function CheckRegion(const RegionName: String; const WindowTitle: String): Boolean;
+    function CheckAllRegions(const WindowTitle: String): TArray<String>; // Returns changed regions
+    function WaitForPixelChange(const RegionName: String; const WindowTitle: String; TimeoutMS: Integer): Boolean;
+    function WaitForTemplate(const TemplateName: String; const WindowTitle: String; TimeoutMS: Integer): Boolean;
+
+    // Template detection in regions
+    function IsTemplateVisible(const TemplateName: String; const RegionName: String;
+                               const WindowTitle: String; Tolerance: Byte = 10): Boolean;
+    function WaitForTemplateInRegion(const TemplateName: String; const RegionName: String;
+                                      const WindowTitle: String; TimeoutMS: Integer): Boolean;
+
+    // Event handlers
+    property OnPixelChange: TPixelChangeEvent read FOnPixelChange write FOnPixelChange;
+    property OnTemplateAppear: TTemplateAppearEvent read FOnTemplateAppear write FOnTemplateAppear;
+    property OnTemplateDisappear: TTemplateAppearEvent read FOnTemplateDisappear write FOnTemplateDisappear;
+
+    // State queries
+    function GetRegionState(const RegionName: String): TColor;
+    function GetRegionHistory(const RegionName: String): TStringList;
+  end;
+
+implementation
+
+uses
+  DateUtils;
+
+{ TPixelWatcher }
+
+constructor TPixelWatcher.Create(VisionDetector: TVisionDetector;
+                                  StateManager: TGameStateManager;
+                                  Logger: TActionLogger;
+                                  RandEngine: TRandomizationEngine);
+begin
+  inherited Create;
+  FVisionDetector := VisionDetector;
+  FStateManager := StateManager;
+  FLogger := Logger;
+  FRandEngine := RandEngine;
+
+  FWatchRegions := TList<TWatchRegion>.Create;
+  FRegionStates := TDictionary<String, TColor>.Create;
+  FTemplateCache := TDictionary<String, TBitmap>.Create;
+
+  FMonitoring := False;
+  FCheckIntervalMS := 500;
+  FDebounceMS := 200;
+
+  FLogger.Info('PixelWatcher initialized');
+end;
+
+destructor TPixelWatcher.Destroy;
+var
+  Key: String;
+begin
+  StopMonitoring;
+
+  // Free cached templates
+  for Key in FTemplateCache.Keys do
+    FTemplateCache[Key].Free;
+
+  FWatchRegions.Free;
+  FRegionStates.Free;
+  FTemplateCache.Free;
+
+  FLogger.Info('PixelWatcher destroyed');
+  inherited;
+end;
+
+procedure TPixelWatcher.AddWatchRegion(const Name: String; X, Y, Width, Height: Integer);
+var
+  Region: TWatchRegion;
+begin
+  Region.Name := Name;
+  Region.X := X;
+  Region.Y := Y;
+  Region.Width := Width;
+  Region.Height := Height;
+  Region.Active := True;
+
+  FWatchRegions.Add(Region);
+  FLogger.Debug(Format('Added watch region: %s at (%d,%d) %dx%d', [Name, X, Y, Width, Height]));
+end;
+
+procedure TPixelWatcher.RemoveWatchRegion(const Name: String);
+var
+  i: Integer;
+begin
+  for i := FWatchRegions.Count - 1 downto 0 do
+  begin
+    if FWatchRegions[i].Name = Name then
+    begin
+      FWatchRegions.Delete(i);
+      FRegionStates.Remove(Name);
+      FLogger.Debug(Format('Removed watch region: %s', [Name]));
+      Exit;
+    end;
+  end;
+end;
+
+procedure TPixelWatcher.EnableRegion(const RegionName: String; Enable: Boolean);
+var
+  i: Integer;
+  Region: TWatchRegion;
+begin
+  for i := 0 to FWatchRegions.Count - 1 do
+  begin
+    if FWatchRegions[i].Name = RegionName then
+    begin
+      Region := FWatchRegions[i];
+      Region.Active := Enable;
+      FWatchRegions[i] := Region;
+      FLogger.Debug(Format('Region %s %s', [RegionName, IfThen(Enable, 'enabled', 'disabled')]));
+      Exit;
+    end;
+  end;
+end;
+
+procedure TPixelWatcher.ClearAllRegions;
+begin
+  FWatchRegions.Clear;
+  FRegionStates.Clear;
+  FLogger.Info('All watch regions cleared');
+end;
+
+procedure TPixelWatcher.LoadTemplate(const Name: String; Template: TBitmap);
+begin
+  FTemplateCache.AddOrSetValue(Name, Template);
+  FLogger.Debug(Format('Loaded template: %s', [Name]));
+end;
+
+procedure TPixelWatcher.UnloadTemplate(const Name: String);
+begin
+  if FTemplateCache.ContainsKey(Name) then
+  begin
+    FTemplateCache[Name].Free;
+    FTemplateCache.Remove(Name);
+    FLogger.Debug(Format('Unloaded template: %s', [Name]));
+  end;
+end;
+
+function TPixelWatcher.GetRegionColor(const Region: TWatchRegion; const WindowTitle: String): TColor;
+var
+  Pixels: TArray<TPoint>;
+  CenterX, CenterY: Integer;
+begin
+  // Get center pixel of region
+  CenterX := Region.X + (Region.Width div 2);
+  CenterY := Region.Y + (Region.Height div 2);
+
+  // Use vision detector to get pixel color
+  // This is simplified - implement actual pixel reading
+  Result := clBlack;
+end;
+
+function TPixelWatcher.HasRegionChanged(const RegionName: String; CurrentColor: TColor): Boolean;
+var
+  OldColor: TColor;
+begin
+  if FRegionStates.ContainsKey(RegionName) then
+  begin
+    OldColor := FRegionStates[RegionName];
+    Result := (OldColor <> CurrentColor);
+  end
+  else
+    Result := True; // First check always counts as change
+end;
+
+procedure TPixelWatcher.StartMonitoring(CheckIntervalMS: Integer);
+begin
+  if FMonitoring then
+  begin
+    FLogger.Warning('PixelWatcher already monitoring');
+    Exit;
+  end;
+
+  FCheckIntervalMS := CheckIntervalMS;
+  FMonitoring := True;
+
+  FLogger.Info(Format('PixelWatcher started monitoring (interval: %d ms)', [CheckIntervalMS]));
+  FStateManager.SetBool('PixelWatcher_Active', True);
+end;
+
+procedure TPixelWatcher.StopMonitoring;
+begin
+  FMonitoring := False;
+  FLogger.Info('PixelWatcher stopped monitoring');
+  FStateManager.SetBool('PixelWatcher_Active', False);
+end;
+
+function TPixelWatcher.IsMonitoring: Boolean;
+begin
+  Result := FMonitoring;
+end;
+
+procedure TPixelWatcher.SetDebounceTime(MS: Integer);
+begin
+  FDebounceMS := MS;
+  FLogger.Debug(Format('Debounce time set to %d ms', [MS]));
+end;
+
+function TPixelWatcher.CheckRegion(const RegionName: String; const WindowTitle: String): Boolean;
+var
+  i: Integer;
+  Region: TWatchRegion;
+  CurrentColor, OldColor: TColor;
+begin
+  Result := False;
+
+  for i := 0 to FWatchRegions.Count - 1 do
+  begin
+    Region := FWatchRegions[i];
+
+    if (Region.Name = RegionName) and Region.Active then
+    begin
+      CurrentColor := GetRegionColor(Region, WindowTitle);
+
+      if HasRegionChanged(RegionName, CurrentColor) then
+      begin
+        OldColor := clBlack;
+        if FRegionStates.ContainsKey(RegionName) then
+          OldColor := FRegionStates[RegionName];
+
+        FRegionStates.AddOrSetValue(RegionName, CurrentColor);
+
+        FLogger.Debug(Format('Region "%s" changed: %d -> %d', [RegionName, OldColor, CurrentColor]));
+        FStateManager.SetInt(Format('Region_%s_Color', [RegionName]), CurrentColor);
+
+        if Assigned(FOnPixelChange) then
+          FOnPixelChange(RegionName, OldColor, CurrentColor);
+
+        Result := True;
+      end;
+
+      Exit;
+    end;
+  end;
+end;
+
+function TPixelWatcher.CheckAllRegions(const WindowTitle: String): TArray<String>;
+var
+  i: Integer;
+  ChangedList: TList<String>;
+begin
+  ChangedList := TList<String>.Create;
+  try
+    for i := 0 to FWatchRegions.Count - 1 do
+    begin
+      if FWatchRegions[i].Active then
+      begin
+        if CheckRegion(FWatchRegions[i].Name, WindowTitle) then
+          ChangedList.Add(FWatchRegions[i].Name);
+      end;
+    end;
+
+    Result := ChangedList.ToArray;
+  finally
+    ChangedList.Free;
+  end;
+end;
+
+function TPixelWatcher.WaitForPixelChange(const RegionName: String; const WindowTitle: String; TimeoutMS: Integer): Boolean;
+var
+  StartTime: TDateTime;
+  ElapsedMS: Int64;
+begin
+  Result := False;
+  StartTime := Now;
+
+  FLogger.Info(Format('Waiting for pixel change in region "%s"', [RegionName]));
+
+  while True do
+  begin
+    if CheckRegion(RegionName, WindowTitle) then
+    begin
+      Result := True;
+      FLogger.Info(Format('Pixel change detected in region "%s"', [RegionName]));
+      Exit;
+    end;
+
+    ElapsedMS := MilliSecondsBetween(Now, StartTime);
+    if ElapsedMS >= TimeoutMS then
+    begin
+      FLogger.Warning(Format('Pixel change timeout for region "%s"', [RegionName]));
+      Exit;
+    end;
+
+    Sleep(FCheckIntervalMS);
+  end;
+end;
+
+function TPixelWatcher.WaitForTemplate(const TemplateName: String; const WindowTitle: String; TimeoutMS: Integer): Boolean;
+var
+  StartTime: TDateTime;
+  ElapsedMS: Int64;
+  Template: TBitmap;
+  Matches: TRectArray;
+begin
+  Result := False;
+
+  if not FTemplateCache.ContainsKey(TemplateName) then
+  begin
+    FLogger.Error(Format('Template "%s" not loaded', [TemplateName]));
+    Exit;
+  end;
+
+  Template := FTemplateCache[TemplateName];
+  StartTime := Now;
+
+  FLogger.Info(Format('Waiting for template "%s"', [TemplateName]));
+
+  while True do
+  begin
+    Matches := FVisionDetector.FindTemplateRects(WindowTitle, Template, 10);
+
+    if Length(Matches) > 0 then
+    begin
+      Result := True;
+      FLogger.Info(Format('Template "%s" appeared (%d matches)', [TemplateName, Length(Matches)]));
+
+      if Assigned(FOnTemplateAppear) then
+        FOnTemplateAppear('', TemplateName);
+
+      Exit;
+    end;
+
+    ElapsedMS := MilliSecondsBetween(Now, StartTime);
+    if ElapsedMS >= TimeoutMS then
+    begin
+      FLogger.Warning(Format('Template "%s" timeout', [TemplateName]));
+      Exit;
+    end;
+
+    Sleep(FCheckIntervalMS);
+  end;
+end;
+
+function TPixelWatcher.IsTemplateVisible(const TemplateName: String; const RegionName: String;
+                                          const WindowTitle: String; Tolerance: Byte): Boolean;
+var
+  Template: TBitmap;
+  Matches: TRectArray;
+begin
+  Result := False;
+
+  if not FTemplateCache.ContainsKey(TemplateName) then
+  begin
+    FLogger.Error(Format('Template "%s" not loaded', [TemplateName]));
+    Exit;
+  end;
+
+  Template := FTemplateCache[TemplateName];
+  Matches := FVisionDetector.FindTemplateRects(WindowTitle, Template, Tolerance);
+
+  Result := Length(Matches) > 0;
+
+  if Result then
+    FLogger.Debug(Format('Template "%s" visible in region "%s"', [TemplateName, RegionName]));
+end;
+
+function TPixelWatcher.WaitForTemplateInRegion(const TemplateName: String; const RegionName: String;
+                                                const WindowTitle: String; TimeoutMS: Integer): Boolean;
+var
+  StartTime: TDateTime;
+  ElapsedMS: Int64;
+begin
+  Result := False;
+  StartTime := Now;
+
+  FLogger.Info(Format('Waiting for template "%s" in region "%s"', [TemplateName, RegionName]));
+
+  while True do
+  begin
+    if IsTemplateVisible(TemplateName, RegionName, WindowTitle, 10) then
+    begin
+      Result := True;
+      Exit;
+    end;
+
+    ElapsedMS := MilliSecondsBetween(Now, StartTime);
+    if ElapsedMS >= TimeoutMS then
+      Exit;
+
+    Sleep(FCheckIntervalMS);
+  end;
+end;
+
+function TPixelWatcher.GetRegionState(const RegionName: String): TColor;
+begin
+  if FRegionStates.ContainsKey(RegionName) then
+    Result := FRegionStates[RegionName]
+  else
+    Result := clBlack;
+end;
+
+function TPixelWatcher.GetRegionHistory(const RegionName: String): TStringList;
+begin
+  // This would require tracking history
+  // Placeholder implementation
+  Result := TStringList.Create;
+  Result.Add('History not implemented yet');
+end;
+
+end.
+
+// randomization_engine.simba
+
+unit RandomizationEngine;
+
+interface
+
+uses
+  Math, SysUtils;
+
+type
+  TRandomizationEngine = class
+  private
+    FFatigueLevel: Double; // 0.0 to 1.0
+    FSessionStart: TDateTime;
+
+    function BoxMullerGaussian(Mean, StdDev: Double): Double;
+  public
+    constructor Create;
+
+    // Core randomization
+    function GaussianRandom(Mean, StdDev: Double): Double;
+    function GaussianInt(Mean: Integer; StdDev: Double): Integer;
+    function WeightedRandom(Weights: array of Integer): Integer;
+    function RandomChoice(Choices: array of String): String;
+
+    // Sleep variations
+    function GaussianSleep(MeanMS: Integer; StdDevMS: Double): Integer;
+    function HumanSleep(MinMS, MaxMS: Integer): Integer;
+    function FatiguedSleep(BaseMS: Integer): Integer; // Gets slower over time
+    function MicroPause: Integer; // Very short human pause (50-150ms)
+    function ThinkingPause: Integer; // Longer pause (500-2000ms)
+
+    // Decision making
+    function ShouldDoAction(SuccessRate: Double): Boolean; // 0.0 to 1.0
+    function DecisionDelay: Integer; // Random delay before making a decision
+
+    // Pattern breaking
+    function ShouldBreakPattern(BaseChance: Double): Boolean;
+    function RandomDeviation(BaseValue: Integer; DeviationPercent: Double): Integer;
+
+    // Fatigue simulation
+    procedure IncreaseFatigue(Amount: Double);
+    procedure ResetFatigue;
+    function GetFatigueLevel: Double;
+
+    // Mouse jitter enhancement
+    function JitterAmount: Integer; // Returns -3 to 3 for micro-adjustments
+
+    // Timing clusters (humans tend to act in bursts)
+    function ClusteredDelay(MeanMS: Integer; ClusterChance: Double): Integer;
+  end;
+
+implementation
+
+uses
+  DateUtils;
+
+{ TRandomizationEngine }
+
+constructor TRandomizationEngine.Create;
+begin
+  inherited Create;
+  FFatigueLevel := 0.0;
+  FSessionStart := Now;
+  Randomize; // Initialize random seed
+end;
+
+function TRandomizationEngine.BoxMullerGaussian(Mean, StdDev: Double): Double;
+var
+  u1, u2, z0: Double;
+begin
+  u1 := Random;
+  u2 := Random;
+  z0 := Sqrt(-2.0 * Ln(u1)) * Cos(2.0 * Pi * u2);
+  Result := Mean + StdDev * z0;
+end;
+
+function TRandomizationEngine.GaussianRandom(Mean, StdDev: Double): Double;
+begin
+  Result := BoxMullerGaussian(Mean, StdDev);
+end;
+
+function TRandomizationEngine.GaussianInt(Mean: Integer; StdDev: Double): Integer;
+begin
+  Result := Round(GaussianRandom(Mean, StdDev));
+end;
+
+function TRandomizationEngine.WeightedRandom(Weights: array of Integer): Integer;
+var
+  TotalWeight, RandomValue, CurrentWeight, i: Integer;
+begin
+  TotalWeight := 0;
+  for i := Low(Weights) to High(Weights) do
+    TotalWeight := TotalWeight + Weights[i];
+
+  RandomValue := Random(TotalWeight);
+  CurrentWeight := 0;
+
+  for i := Low(Weights) to High(Weights) do
+  begin
+    CurrentWeight := CurrentWeight + Weights[i];
+    if RandomValue < CurrentWeight then
+    begin
+      Result := i;
+      Exit;
+    end;
+  end;
+
+  Result := High(Weights); // Fallback
+end;
+
+function TRandomizationEngine.RandomChoice(Choices: array of String): String;
+begin
+  Result := Choices[Random(Length(Choices))];
+end;
+
+function TRandomizationEngine.GaussianSleep(MeanMS: Integer; StdDevMS: Double): Integer;
+var
+  SleepTime: Integer;
+begin
+  SleepTime := GaussianInt(MeanMS, StdDevMS);
+  if SleepTime < 0 then
+    SleepTime := 0;
+  Result := SleepTime;
+end;
+
+function TRandomizationEngine.HumanSleep(MinMS, MaxMS: Integer): Integer;
+var
+  Mean, StdDev: Double;
+begin
+  Mean := (MinMS + MaxMS) / 2;
+  StdDev := (MaxMS - MinMS) / 6; // ~99.7% within range
+  Result := GaussianSleep(Round(Mean), StdDev);
+
+  // Clamp to range
+  if Result < MinMS then Result := MinMS;
+  if Result > MaxMS then Result := MaxMS;
+end;
+
+function TRandomizationEngine.FatiguedSleep(BaseMS: Integer): Integer;
+var
+  FatigueMultiplier: Double;
+begin
+  // Fatigue adds 0% to 50% more delay
+  FatigueMultiplier := 1.0 + (FFatigueLevel * 0.5);
+  Result := Round(BaseMS * FatigueMultiplier);
+  Result := Result + Random(-10, 10); // Add noise
+end;
+
+function TRandomizationEngine.MicroPause: Integer;
+begin
+  Result := HumanSleep(50, 150);
+end;
+
+function TRandomizationEngine.ThinkingPause: Integer;
+begin
+  Result := HumanSleep(500, 2000);
+end;
+
+function TRandomizationEngine.ShouldDoAction(SuccessRate: Double): Boolean;
+begin
+  Result := Random < SuccessRate;
+end;
+
+function TRandomizationEngine.DecisionDelay: Integer;
+begin
+  // Humans don't decide instantly
+  Result := HumanSleep(150, 450);
+end;
+
+function TRandomizationEngine.ShouldBreakPattern(BaseChance: Double): Boolean;
+begin
+  // Fatigue makes pattern-breaking more likely
+  Result := Random < (BaseChance + (FFatigueLevel * 0.1));
+end;
+
+function TRandomizationEngine.RandomDeviation(BaseValue: Integer; DeviationPercent: Double): Integer;
+var
+  MaxDeviation: Integer;
+begin
+  MaxDeviation := Round(BaseValue * DeviationPercent);
+  Result := BaseValue + Random(-MaxDeviation, MaxDeviation);
+end;
+
+procedure TRandomizationEngine.IncreaseFatigue(Amount: Double);
+begin
+  FFatigueLevel := FFatigueLevel + Amount;
+  if FFatigueLevel > 1.0 then
+    FFatigueLevel := 1.0;
+end;
+
+procedure TRandomizationEngine.ResetFatigue;
+begin
+  FFatigueLevel := 0.0;
+end;
+
+function TRandomizationEngine.GetFatigueLevel: Double;
+begin
+  Result := FFatigueLevel;
+end;
+
+function TRandomizationEngine.JitterAmount: Integer;
+begin
+  Result := Random(-3, 3);
+end;
+
+function TRandomizationEngine.ClusteredDelay(MeanMS: Integer; ClusterChance: Double): Integer;
+begin
+  if Random < ClusterChance then
+    Result := HumanSleep(MeanMS div 3, MeanMS div 2) // Fast action in cluster
+  else
+    Result := HumanSleep(MeanMS, MeanMS * 2); // Normal delay
+end;
+
+end.
+
+// state_manager.simba
+
+unit StateManager;
+
+interface
+
+uses
+  SysUtils, Classes, Generics.Collections;
+
+type
+  TStateType = (stBoolean, stInteger, stFloat, stString, stTimer);
+
+  TStateValue = record
+    StateType: TStateType;
+    BoolValue: Boolean;
+    IntValue: Integer;
+    FloatValue: Double;
+    StringValue: String;
+    LastChanged: TDateTime;
+  end;
+
+  TGameStateManager = class
+  private
+    FStates: TDictionary<String, TStateValue>;
+    FStateHistory: TStringList;
+    FMaxHistorySize: Integer;
+    procedure LogStateChange(const StateName: String; const OldValue, NewValue: String);
+  public
+    constructor Create(MaxHistorySize: Integer = 100);
+    destructor Destroy; override;
+
+    // Boolean states
+    procedure SetBool(const StateName: String; Value: Boolean);
+    function GetBool(const StateName: String; Default: Boolean = False): Boolean;
+    function HasChanged(const StateName: String; WithinMS: Integer): Boolean;
+
+    // Integer states (e.g., inventory count, HP, prayer points)
+    procedure SetInt(const StateName: String; Value: Integer);
+    function GetInt(const StateName: String; Default: Integer = 0): Integer;
+    procedure IncrementInt(const StateName: String; Amount: Integer = 1);
+    procedure DecrementInt(const StateName: String; Amount: Integer = 1);
+
+    // Float states (e.g., XP rates, efficiency)
+    procedure SetFloat(const StateName: String; Value: Double);
+    function GetFloat(const StateName: String; Default: Double = 0.0): Double;
+
+    // String states (e.g., current activity, target object)
+    procedure SetString(const StateName: String; Value: String);
+    function GetString(const StateName: String; Default: String = ''): String;
+
+    // Timer states (millisecond tracking)
+    procedure StartTimer(const TimerName: String);
+    function GetTimerElapsed(const TimerName: String): Int64;
+    procedure ResetTimer(const TimerName: String);
+
+    // State queries
+    function StateExists(const StateName: String): Boolean;
+    function GetStateAge(const StateName: String): Int64; // milliseconds since last change
+    procedure ClearState(const StateName: String);
+    procedure ClearAllStates;
+
+    // History & debugging
+    function GetHistory: TStringList;
+    procedure SaveToFile(const FileName: String);
+  end;
+
+implementation
+
+uses
+  DateUtils;
+
+{ TGameStateManager }
+
+constructor TGameStateManager.Create(MaxHistorySize: Integer);
+begin
+  inherited Create;
+  FStates := TDictionary<String, TStateValue>.Create;
+  FStateHistory := TStringList.Create;
+  FMaxHistorySize := MaxHistorySize;
+end;
+
+destructor TGameStateManager.Destroy;
+begin
+  FStates.Free;
+  FStateHistory.Free;
+  inherited;
+end;
+
+procedure TGameStateManager.LogStateChange(const StateName: String; const OldValue, NewValue: String);
+var
+  LogEntry: String;
+begin
+  LogEntry := Format('[%s] %s: %s → %s',
+    [FormatDateTime('hh:nn:ss.zzz', Now), StateName, OldValue, NewValue]);
+  FStateHistory.Add(LogEntry);
+
+  // Trim history if too large
+  while FStateHistory.Count > FMaxHistorySize do
+    FStateHistory.Delete(0);
+end;
+
+procedure TGameStateManager.SetBool(const StateName: String; Value: Boolean);
+var
+  State: TStateValue;
+  OldValue: String;
+begin
+  OldValue := 'N/A';
+  if FStates.ContainsKey(StateName) then
+    OldValue := BoolToStr(FStates[StateName].BoolValue, True);
+
+  State.StateType := stBoolean;
+  State.BoolValue := Value;
+  State.LastChanged := Now;
+  FStates.AddOrSetValue(StateName, State);
+
+  LogStateChange(StateName, OldValue, BoolToStr(Value, True));
+end;
+
+function TGameStateManager.GetBool(const StateName: String; Default: Boolean): Boolean;
+begin
+  if FStates.ContainsKey(StateName) and (FStates[StateName].StateType = stBoolean) then
+    Result := FStates[StateName].BoolValue
+  else
+    Result := Default;
+end;
+
+procedure TGameStateManager.SetInt(const StateName: String; Value: Integer);
+var
+  State: TStateValue;
+  OldValue: String;
+begin
+  OldValue := 'N/A';
+  if FStates.ContainsKey(StateName) then
+    OldValue := IntToStr(FStates[StateName].IntValue);
+
+  State.StateType := stInteger;
+  State.IntValue := Value;
+  State.LastChanged := Now;
+  FStates.AddOrSetValue(StateName, State);
+
+  LogStateChange(StateName, OldValue, IntToStr(Value));
+end;
+
+function TGameStateManager.GetInt(const StateName: String; Default: Integer): Integer;
+begin
+  if FStates.ContainsKey(StateName) and (FStates[StateName].StateType = stInteger) then
+    Result := FStates[StateName].IntValue
+  else
+    Result := Default;
+end;
+
+procedure TGameStateManager.IncrementInt(const StateName: String; Amount: Integer);
+begin
+  SetInt(StateName, GetInt(StateName) + Amount);
+end;
+
+procedure TGameStateManager.DecrementInt(const StateName: String; Amount: Integer);
+begin
+  SetInt(StateName, GetInt(StateName) - Amount);
+end;
+
+procedure TGameStateManager.SetFloat(const StateName: String; Value: Double);
+var
+  State: TStateValue;
+  OldValue: String;
+begin
+  OldValue := 'N/A';
+  if FStates.ContainsKey(StateName) then
+    OldValue := FloatToStr(FStates[StateName].FloatValue);
+
+  State.StateType := stFloat;
+  State.FloatValue := Value;
+  State.LastChanged := Now;
+  FStates.AddOrSetValue(StateName, State);
+
+  LogStateChange(StateName, OldValue, FloatToStr(Value));
+end;
+
+function TGameStateManager.GetFloat(const StateName: String; Default: Double): Double;
+begin
+  if FStates.ContainsKey(StateName) and (FStates[StateName].StateType = stFloat) then
+    Result := FStates[StateName].FloatValue
+  else
+    Result := Default;
+end;
+
+procedure TGameStateManager.SetString(const StateName: String; Value: String);
+var
+  State: TStateValue;
+  OldValue: String;
+begin
+  OldValue := 'N/A';
+  if FStates.ContainsKey(StateName) then
+    OldValue := FStates[StateName].StringValue;
+
+  State.StateType := stString;
+  State.StringValue := Value;
+  State.LastChanged := Now;
+  FStates.AddOrSetValue(StateName, State);
+
+  LogStateChange(StateName, OldValue, Value);
+end;
+
+function TGameStateManager.GetString(const StateName: String; Default: String): String;
+begin
+  if FStates.ContainsKey(StateName) and (FStates[StateName].StateType = stString) then
+    Result := FStates[StateName].StringValue
+  else
+    Result := Default;
+end;
+
+procedure TGameStateManager.StartTimer(const TimerName: String);
+var
+  State: TStateValue;
+begin
+  State.StateType := stTimer;
+  State.FloatValue := MilliSecondsBetween(Now, 0); // Current tick count
+  State.LastChanged := Now;
+  FStates.AddOrSetValue(TimerName, State);
+end;
+
+function TGameStateManager.GetTimerElapsed(const TimerName: String): Int64;
+var
+  CurrentTick: Double;
+begin
+  if FStates.ContainsKey(TimerName) and (FStates[TimerName].StateType = stTimer) then
+  begin
+    CurrentTick := MilliSecondsBetween(Now, 0);
+    Result := Round(CurrentTick - FStates[TimerName].FloatValue);
+  end
+  else
+    Result := 0;
+end;
+
+procedure TGameStateManager.ResetTimer(const TimerName: String);
+begin
+  StartTimer(TimerName);
+end;
+
+function TGameStateManager.HasChanged(const StateName: String; WithinMS: Integer): Boolean;
+begin
+  Result := (StateExists(StateName)) and (GetStateAge(StateName) < WithinMS);
+end;
+
+function TGameStateManager.StateExists(const StateName: String): Boolean;
+begin
+  Result := FStates.ContainsKey(StateName);
+end;
+
+function TGameStateManager.GetStateAge(const StateName: String): Int64;
+begin
+  if FStates.ContainsKey(StateName) then
+    Result := MilliSecondsBetween(Now, FStates[StateName].LastChanged)
+  else
+    Result := -1;
+end;
+
+procedure TGameStateManager.ClearState(const StateName: String);
+begin
+  if FStates.ContainsKey(StateName) then
+  begin
+    FStates.Remove(StateName);
+    LogStateChange(StateName, 'EXISTS', 'CLEARED');
+  end;
+end;
+
+procedure TGameStateManager.ClearAllStates;
+begin
+  FStates.Clear;
+  FStateHistory.Add(Format('[%s] ALL STATES CLEARED', [FormatDateTime('hh:nn:ss.zzz', Now)]));
+end;
+
+function TGameStateManager.GetHistory: TStringList;
+begin
+  Result := FStateHistory;
+end;
+
+procedure TGameStateManager.SaveToFile(const FileName: String);
+begin
+  FStateHistory.SaveToFile(FileName);
+end;
+
+end.
+
+
+unit VisionDetector;
+
+interface
+
+uses
+  Windows, Graphics, SysUtils, Generics.Collections;
+
+type
+  // Rectangle list type
+  TRectArray = TArray<TRect>;
+
+  TVisionDetector = class
+  private
+    RegionX, RegionY, RegionWidth, RegionHeight: Integer;
+    function CaptureRegion: TBitmap;
+    function PixelsMatch(PixelA, PixelB: TColor; Tolerance: Byte): Boolean;
+  public
+    constructor Create;
+
+    // Set the region for this client
+    procedure SetRegion(X, Y, Width, Height: Integer);
+
+    // Returns all rectangles where the template matches the screen region
+    function FindTemplateRects(Template: TBitmap; Tolerance: Byte): TRectArray;
+
+    // Find single template and return center point
+    function FindTemplate(Template: TBitmap; out CenterPoint: TPoint; Tolerance: Byte = 10): Boolean;
+
+    // Optional: single color scan returning all pixels
+    function FindPixelsByColor(Color: TColor; Tolerance: Byte): TArray<TPoint>;
+    
+    // Find single pixel of specific color
+    function FindPixel(Color: TColor; out Point: TPoint; Tolerance: Byte = 10): Boolean;
+  end;
+
+implementation
+
+{ TVisionDetector }
+
+constructor TVisionDetector.Create;
+begin
+  // Default to full screen
+  RegionX := 0;
+  RegionY := 0;
+  RegionWidth := Screen.Width;
+  RegionHeight := Screen.Height;
+end;
+
+procedure TVisionDetector.SetRegion(X, Y, Width, Height: Integer);
+begin
+  RegionX := X;
+  RegionY := Y;
+  RegionWidth := Width;
+  RegionHeight := Height;
+end;
+
+function TVisionDetector.CaptureRegion: TBitmap;
+var
+  DC, MemDC: HDC;
+  Bitmap: HBITMAP;
+begin
+  Result := TBitmap.Create;
+  Result.Width := RegionWidth;
+  Result.Height := RegionHeight;
+
+  DC := GetDC(0); // Capture screen
+  try
+    MemDC := CreateCompatibleDC(DC);
+    try
+      Bitmap := CreateCompatibleBitmap(DC, Result.Width, Result.Height);
+      SelectObject(MemDC, Bitmap);
+      BitBlt(MemDC, 0, 0, Result.Width, Result.Height, DC, RegionX, RegionY, SRCCOPY);
+      Result.Handle := Bitmap;
+    finally
+      DeleteDC(MemDC);
+    end;
+  finally
+    ReleaseDC(0, DC);
+  end;
+end;
+
+function TVisionDetector.PixelsMatch(PixelA, PixelB: TColor; Tolerance: Byte): Boolean;
+var
+  r1, g1, b1, r2, g2, b2: Byte;
+begin
+  r1 := GetRValue(PixelA);
+  g1 := GetGValue(PixelA);
+  b1 := GetBValue(PixelA);
+  r2 := GetRValue(PixelB);
+  g2 := GetGValue(PixelB);
+  b2 := GetBValue(PixelB);
+  
+  Result := (Abs(r1 - r2) <= Tolerance) and
+            (Abs(g1 - g2) <= Tolerance) and
+            (Abs(b1 - b2) <= Tolerance);
+end;
+
+function TVisionDetector.FindTemplateRects(Template: TBitmap; Tolerance: Byte): TRectArray;
+var
+  bmp: TBitmap;
+  x, y, tx, ty: Integer;
+  Match: Boolean;
+  RectList: TList<TRect>;
+begin
+  RectList := TList<TRect>.Create;
+  bmp := CaptureRegion;
+  try
+    for y := 0 to bmp.Height - Template.Height do
+      for x := 0 to bmp.Width - Template.Width do
+      begin
+        Match := True;
+        
+        // Check if template matches at this position
+        for ty := 0 to Template.Height - 1 do
+        begin
+          for tx := 0 to Template.Width - 1 do
+          begin
+            if not PixelsMatch(bmp.Canvas.Pixels[x + tx, y + ty],
+                               Template.Canvas.Pixels[tx, ty], Tolerance) then
+            begin
+              Match := False;
+              Break;
+            end;
+          end;
+          if not Match then Break;
+        end;
+
+        if Match then
+        begin
+          RectList.Add(Rect(x, y, x + Template.Width, y + Template.Height));
+          x := x + Template.Width - 1; // Skip to avoid overlapping matches
+        end;
+      end;
+
+    Result := RectList.ToArray;
+  finally
+    bmp.Free;
+    RectList.Free;
+  end;
+end;
+
+function TVisionDetector.FindTemplate(Template: TBitmap; out CenterPoint: TPoint; Tolerance: Byte): Boolean;
+var
+  Matches: TRectArray;
+  MatchRect: TRect;
+begin
+  Result := False;
+  Matches := FindTemplateRects(Template, Tolerance);
+  
+  if Length(Matches) > 0 then
+  begin
+    // Use first match
+    MatchRect := Matches[0];
+    
+    // Calculate center point (in screen coordinates)
+    CenterPoint.X := RegionX + ((MatchRect.Left + MatchRect.Right) div 2);
+    CenterPoint.Y := RegionY + ((MatchRect.Top + MatchRect.Bottom) div 2);
+    
+    Result := True;
+  end;
+end;
+
+function TVisionDetector.FindPixelsByColor(Color: TColor; Tolerance: Byte): TArray<TPoint>;
+var
+  bmp: TBitmap;
+  x, y: Integer;
+  Points: TList<TPoint>;
+begin
+  Points := TList<TPoint>.Create;
+  bmp := CaptureRegion;
+  try
+    for y := 0 to bmp.Height - 1 do
+      for x := 0 to bmp.Width - 1 do
+        if PixelsMatch(bmp.Canvas.Pixels[x, y], Color, Tolerance) then
+          Points.Add(Point(RegionX + x, RegionY + y)); // Convert to screen coords
+
+    Result := Points.ToArray;
+  finally
+    bmp.Free;
+    Points.Free;
+  end;
+end;
+
+function TVisionDetector.FindPixel(Color: TColor; out Point: TPoint; Tolerance: Byte): Boolean;
+var
+  Pixels: TArray<TPoint>;
+begin
+  Result := False;
+  Pixels := FindPixelsByColor(Color, Tolerance);
+  
+  if Length(Pixels) > 0 then
+  begin
+    Point := Pixels[0];
+    Result := True;
+  end;
+end;
+
+end.
+
+// inventory_grid.simba
+
+const
+  SLOT_WIDTH  = 35;
+  SLOT_HEIGHT = 30;
+  SLOT_SPACING = 5;
+
+  INVENTORY_COLS = 4;
+  INVENTORY_ROWS = 7;
+
+var
+  INVENTORY_SLOTS: array[1..28] of TRect;
+
+procedure InitializeInventorySlots;
+var
+  row,col,slot: Integer;
+begin
+
+  slot := 1;
+
+  for row := 0 to INVENTORY_ROWS-1 do
+  begin
+    for col := 0 to INVENTORY_COLS-1 do
+    begin
+
+      INVENTORY_SLOTS[slot].Left :=
+        INVENTORY_GRID.Left +
+        col * (SLOT_WIDTH + SLOT_SPACING);
+
+      INVENTORY_SLOTS[slot].Top :=
+        INVENTORY_GRID.Top +
+        row * (SLOT_HEIGHT + SLOT_SPACING);
+
+      INVENTORY_SLOTS[slot].Right :=
+        INVENTORY_SLOTS[slot].Left + SLOT_WIDTH;
+
+      INVENTORY_SLOTS[slot].Bottom :=
+        INVENTORY_SLOTS[slot].Top + SLOT_HEIGHT;
+
+      Inc(slot);
+
+    end;
+  end;
+
+end;
+
+function GetInventorySlotRect(slot: Integer): TRect;
+begin
+  Result := INVENTORY_SLOTS[slot];
+end;
+
+function GetInventorySlotPoint(slot: Integer): TPoint;
+var
+  R: TRect;
+begin
+  R := INVENTORY_SLOTS[slot];
+
+  Result.X := (R.Left + R.Right) div 2;
+  Result.Y := (R.Top + R.Bottom) div 2;
+end;
+
+
