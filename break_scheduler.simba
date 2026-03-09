@@ -1,0 +1,469 @@
+// break_scheduler.simba
+
+type
+  TBreakType = (btMicro, btShort, btMedium, btLong, btMeal, btRandom);
+
+  TBreakConfig = record
+    BreakType: TBreakType;
+    MinDurationMS: Integer;
+    MaxDurationMS: Integer;
+    TriggerChance: Double;
+    MinTimeBetweenMS: Integer;
+  end;
+
+  TBreakEvent = record
+    BreakType: TBreakType;
+    StartTime: Int64;
+    DurationMS: Integer;
+    Reason: String;
+  end;
+
+  TBreakScheduler = record
+    StateManager: TGameStateManager;
+    Logger: TActionLogger;
+    RandEngine: TRandomizationEngine;
+    
+    SessionStart: Int64;
+    LastBreakTime: Int64;
+    TotalBreakTime: Int64;
+    BreakHistory: array of TBreakEvent;
+    
+    MicroBreakConfig: TBreakConfig;
+    ShortBreakConfig: TBreakConfig;
+    MediumBreakConfig: TBreakConfig;
+    LongBreakConfig: TBreakConfig;
+    MealBreakConfig: TBreakConfig;
+    
+    EnableScheduler: Boolean;
+    MaxSessionDurationMS: Integer;
+    CurrentBreak: TBreakEvent;
+    OnBreak: Boolean;
+  end;
+
+// Private helpers
+function TBreakScheduler.ShouldTakeBreak(const Config: TBreakConfig): Boolean;
+var
+  TimeSinceLastBreak: Int64;
+  FatigueMultiplier: Double;
+begin
+  Result := False;
+  if not Self.EnableScheduler then Exit;
+  
+  TimeSinceLastBreak := Self.GetTimeSinceLastBreak;
+  if (TimeSinceLastBreak >= 0) and (TimeSinceLastBreak < Config.MinTimeBetweenMS) then
+    Exit;
+  
+  FatigueMultiplier := 1.0 + (Self.RandEngine.GetFatigueLevel * 0.5);
+  Result := Self.RandEngine.ShouldDoAction(Config.TriggerChance * FatigueMultiplier);
+end;
+
+function TBreakScheduler.CalculateBreakDuration(const Config: TBreakConfig): Integer;
+begin
+  Result := Self.RandEngine.HumanSleep(Config.MinDurationMS, Config.MaxDurationMS);
+end;
+
+procedure TBreakScheduler.LogBreakEvent(const Event: TBreakEvent);
+var
+  BreakTypeName: String;
+begin
+  case Event.BreakType of
+    btMicro: BreakTypeName := 'MICRO';
+    btShort: BreakTypeName := 'SHORT';
+    btMedium: BreakTypeName := 'MEDIUM';
+    btLong: BreakTypeName := 'LONG';
+    btMeal: BreakTypeName := 'MEAL';
+    btRandom: BreakTypeName := 'RANDOM';
+  end;
+  
+  Self.Logger.Info(Format('=== BREAK STARTED: %s (%d ms) - %s ===',
+    [BreakTypeName, Event.DurationMS, Event.Reason]));
+  
+  SetLength(Self.BreakHistory, Length(Self.BreakHistory) + 1);
+  Self.BreakHistory[High(Self.BreakHistory)] := Event;
+end;
+
+// Initialization
+procedure TBreakScheduler.Init(var StateManager: TGameStateManager;
+                                var Logger: TActionLogger;
+                                var RandEngine: TRandomizationEngine);
+begin
+  Self.StateManager := StateManager;
+  Self.Logger := Logger;
+  Self.RandEngine := RandEngine;
+  
+  Self.SessionStart := GetTimeRunning();
+  Self.LastBreakTime := 0;
+  Self.TotalBreakTime := 0;
+  SetLength(Self.BreakHistory, 0);
+  Self.OnBreak := False;
+  Self.EnableScheduler := True;
+  Self.MaxSessionDurationMS := 14400000; // 4 hours default
+  
+  // Micro breaks: 10-30s, 5% chance, min 5 min between
+  Self.MicroBreakConfig.BreakType := btMicro;
+  Self.MicroBreakConfig.MinDurationMS := 10000;
+  Self.MicroBreakConfig.MaxDurationMS := 30000;
+  Self.MicroBreakConfig.TriggerChance := 0.05;
+  Self.MicroBreakConfig.MinTimeBetweenMS := 300000;
+  
+  // Short breaks: 1-3 min, 3% chance, min 15 min between
+  Self.ShortBreakConfig.BreakType := btShort;
+  Self.ShortBreakConfig.MinDurationMS := 60000;
+  Self.ShortBreakConfig.MaxDurationMS := 180000;
+  Self.ShortBreakConfig.TriggerChance := 0.03;
+  Self.ShortBreakConfig.MinTimeBetweenMS := 900000;
+  
+  // Medium breaks: 5-10 min, 2% chance, min 45 min between
+  Self.MediumBreakConfig.BreakType := btMedium;
+  Self.MediumBreakConfig.MinDurationMS := 300000;
+  Self.MediumBreakConfig.MaxDurationMS := 600000;
+  Self.MediumBreakConfig.TriggerChance := 0.02;
+  Self.MediumBreakConfig.MinTimeBetweenMS := 2700000;
+  
+  // Long breaks: 15-30 min, 1% chance, min 2 hours between
+  Self.LongBreakConfig.BreakType := btLong;
+  Self.LongBreakConfig.MinDurationMS := 900000;
+  Self.LongBreakConfig.MaxDurationMS := 1800000;
+  Self.LongBreakConfig.TriggerChance := 0.01;
+  Self.LongBreakConfig.MinTimeBetweenMS := 7200000;
+  
+  // Meal breaks: 30-60 min
+  Self.MealBreakConfig.BreakType := btMeal;
+  Self.MealBreakConfig.MinDurationMS := 1800000;
+  Self.MealBreakConfig.MaxDurationMS := 3600000;
+  Self.MealBreakConfig.TriggerChance := 0.0;
+  Self.MealBreakConfig.MinTimeBetweenMS := 10800000;
+  
+  Self.Logger.Info('BreakScheduler initialized with human-like patterns');
+end;
+
+// Cleanup
+procedure TBreakScheduler.Free;
+begin
+  SetLength(Self.BreakHistory, 0);
+  Self.Logger.Info(Format('BreakScheduler destroyed - Total break time: %d ms', [Self.TotalBreakTime]));
+end;
+
+// Break execution
+procedure TBreakScheduler.TakeBreak(BreakType: TBreakType; CustomDurationMS: Integer = 0);
+var
+  Config: TBreakConfig;
+  Event: TBreakEvent;
+  DurationSec: Integer;
+begin
+  case BreakType of
+    btMicro: Config := Self.MicroBreakConfig;
+    btShort: Config := Self.ShortBreakConfig;
+    btMedium: Config := Self.MediumBreakConfig;
+    btLong: Config := Self.LongBreakConfig;
+    btMeal: Config := Self.MealBreakConfig;
+  else
+    Config := Self.ShortBreakConfig;
+  end;
+  
+  Event.BreakType := BreakType;
+  Event.StartTime := GetTimeRunning();
+  
+  if CustomDurationMS > 0 then
+    Event.DurationMS := CustomDurationMS
+  else
+    Event.DurationMS := Self.CalculateBreakDuration(Config);
+  
+  Event.Reason := 'Scheduled break';
+  Self.CurrentBreak := Event;
+  Self.OnBreak := True;
+  
+  Self.LogBreakEvent(Event);
+  Self.StateManager.SetBool('OnBreak', True);
+  Self.StateManager.SetString('BreakType', IntToStr(Ord(BreakType)));
+  
+  DurationSec := Event.DurationMS div 1000;
+  Self.Logger.Info(Format('Taking %d second break...', [DurationSec]));
+  
+  Sleep(Event.DurationMS);
+  
+  Self.OnBreak := False;
+  Self.LastBreakTime := GetTimeRunning();
+  Self.TotalBreakTime := Self.TotalBreakTime + Event.DurationMS;
+  
+  Self.StateManager.SetBool('OnBreak', False);
+  Self.Logger.Info('=== BREAK ENDED ===');
+  
+  Self.RandEngine.ResetFatigue;
+end;
+
+procedure TBreakScheduler.TakeMicroBreak;
+begin
+  Self.TakeBreak(btMicro, 0);
+end;
+
+procedure TBreakScheduler.TakeShortBreak;
+begin
+  Self.TakeBreak(btShort, 0);
+end;
+
+procedure TBreakScheduler.TakeMediumBreak;
+begin
+  Self.TakeBreak(btMedium, 0);
+end;
+
+procedure TBreakScheduler.TakeLongBreak;
+begin
+  Self.TakeBreak(btLong, 0);
+end;
+
+procedure TBreakScheduler.TakeMealBreak;
+begin
+  Self.TakeBreak(btMeal, 0);
+end;
+
+// Automatic break checking
+function TBreakScheduler.CheckAndTakeBreak: Boolean;
+begin
+  Result := False;
+  if not Self.EnableScheduler then Exit;
+  
+  if Self.GetSessionDuration >= Self.MaxSessionDurationMS then
+  begin
+    Self.Logger.Warning('Max session duration reached - forcing long break');
+    Self.TakeLongBreak;
+    Result := True;
+    Exit;
+  end;
+  
+  if Self.ShouldTakeBreak(Self.LongBreakConfig) then
+  begin
+    Self.TakeLongBreak;
+    Result := True;
+  end
+  else if Self.ShouldTakeBreak(Self.MediumBreakConfig) then
+  begin
+    Self.TakeMediumBreak;
+    Result := True;
+  end
+  else if Self.ShouldTakeBreak(Self.ShortBreakConfig) then
+  begin
+    Self.TakeShortBreak;
+    Result := True;
+  end
+  else if Self.ShouldTakeBreak(Self.MicroBreakConfig) then
+  begin
+    Self.TakeMicroBreak;
+    Result := True;
+  end;
+end;
+
+function TBreakScheduler.ShouldTakeAnyBreak: Boolean;
+begin
+  Result := Self.ShouldTakeBreak(Self.MicroBreakConfig) or
+            Self.ShouldTakeBreak(Self.ShortBreakConfig) or
+            Self.ShouldTakeBreak(Self.MediumBreakConfig) or
+            Self.ShouldTakeBreak(Self.LongBreakConfig) or
+            (Self.GetSessionDuration >= Self.MaxSessionDurationMS);
+end;
+
+// Configuration
+procedure TBreakScheduler.ConfigureBreak(BreakType: TBreakType; MinDurationMS, MaxDurationMS: Integer;
+                                          TriggerChance: Double; MinTimeBetweenMS: Integer);
+begin
+  case BreakType of
+    btMicro:
+      begin
+        Self.MicroBreakConfig.MinDurationMS := MinDurationMS;
+        Self.MicroBreakConfig.MaxDurationMS := MaxDurationMS;
+        Self.MicroBreakConfig.TriggerChance := TriggerChance;
+        Self.MicroBreakConfig.MinTimeBetweenMS := MinTimeBetweenMS;
+      end;
+    btShort:
+      begin
+        Self.ShortBreakConfig.MinDurationMS := MinDurationMS;
+        Self.ShortBreakConfig.MaxDurationMS := MaxDurationMS;
+        Self.ShortBreakConfig.TriggerChance := TriggerChance;
+        Self.ShortBreakConfig.MinTimeBetweenMS := MinTimeBetweenMS;
+      end;
+    btMedium:
+      begin
+        Self.MediumBreakConfig.MinDurationMS := MinDurationMS;
+        Self.MediumBreakConfig.MaxDurationMS := MaxDurationMS;
+        Self.MediumBreakConfig.TriggerChance := TriggerChance;
+        Self.MediumBreakConfig.MinTimeBetweenMS := MinTimeBetweenMS;
+      end;
+    btLong:
+      begin
+        Self.LongBreakConfig.MinDurationMS := MinDurationMS;
+        Self.LongBreakConfig.MaxDurationMS := MaxDurationMS;
+        Self.LongBreakConfig.TriggerChance := TriggerChance;
+        Self.LongBreakConfig.MinTimeBetweenMS := MinTimeBetweenMS;
+      end;
+    btMeal:
+      begin
+        Self.MealBreakConfig.MinDurationMS := MinDurationMS;
+        Self.MealBreakConfig.MaxDurationMS := MaxDurationMS;
+        Self.MealBreakConfig.TriggerChance := TriggerChance;
+        Self.MealBreakConfig.MinTimeBetweenMS := MinTimeBetweenMS;
+      end;
+  end;
+  
+  Self.Logger.Debug(Format('Configured %d break type', [Ord(BreakType)]));
+end;
+
+procedure TBreakScheduler.SetMaxSessionDuration(DurationMS: Integer);
+begin
+  Self.MaxSessionDurationMS := DurationMS;
+  Self.Logger.Info(Format('Max session duration set to %d ms', [DurationMS]));
+end;
+
+procedure TBreakScheduler.EnableScheduler(Enable: Boolean);
+var
+  StatusStr: String;
+begin
+  Self.EnableScheduler := Enable;
+  if Enable then
+    StatusStr := 'enabled'
+  else
+    StatusStr := 'disabled';
+  Self.Logger.Info(Format('Break scheduler %s', [StatusStr]));
+end;
+
+// Queries
+function TBreakScheduler.IsOnBreak: Boolean;
+begin
+  Result := Self.OnBreak;
+end;
+
+function TBreakScheduler.GetTimeSinceLastBreak: Int64;
+begin
+  if Self.LastBreakTime = 0 then
+    Result := -1
+  else
+    Result := GetTimeRunning() - Self.LastBreakTime;
+end;
+
+function TBreakScheduler.GetSessionDuration: Int64;
+begin
+  Result := GetTimeRunning() - Self.SessionStart;
+end;
+
+function TBreakScheduler.GetTotalBreakTime: Int64;
+begin
+  Result := Self.TotalBreakTime;
+end;
+
+function TBreakScheduler.GetBreakEfficiency: Double;
+var
+  TotalTime, WorkTime: Int64;
+begin
+  TotalTime := Self.GetSessionDuration;
+  WorkTime := TotalTime - Self.TotalBreakTime;
+  
+  if TotalTime > 0 then
+    Result := (WorkTime / TotalTime) * 100.0
+  else
+    Result := 0.0;
+end;
+
+function TBreakScheduler.GetBreakHistory: array of TBreakEvent;
+begin
+  Result := Self.BreakHistory;
+end;
+
+function TBreakScheduler.PredictNextBreak: Int64;
+var
+  TimeSinceLastBreak: Int64;
+  TimeToNextBreak: Int64;
+begin
+  TimeSinceLastBreak := Self.GetTimeSinceLastBreak;
+  
+  if TimeSinceLastBreak >= 0 then
+    TimeToNextBreak := Self.ShortBreakConfig.MinTimeBetweenMS - TimeSinceLastBreak
+  else
+    TimeToNextBreak := Self.ShortBreakConfig.MinTimeBetweenMS;
+  
+  if TimeToNextBreak < 0 then
+    TimeToNextBreak := 0;
+  
+  Result := GetTimeRunning() + TimeToNextBreak;
+end;
+
+// Advanced features
+procedure TBreakScheduler.SimulateHumanFatigue;
+var
+  SessionHours: Double;
+  FatigueIncrease: Double;
+begin
+  SessionHours := Self.GetSessionDuration / 3600000.0;
+  FatigueIncrease := SessionHours * 0.05;
+  Self.RandEngine.IncreaseFatigue(FatigueIncrease);
+  
+  Self.Logger.Debug(Format('Fatigue simulated: %.2f (session: %.1fh)',
+    [Self.RandEngine.GetFatigueLevel, SessionHours]));
+end;
+
+// Statistics
+procedure TBreakScheduler.SaveBreakReport(const FileName: String);
+var
+  Report: TStringArray;
+  i: Integer;
+  Event: TBreakEvent;
+  BreakTypeName: String;
+  FileHandle: Integer;
+  AllContent: String;
+begin
+  SetLength(Report, 0);
+  
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := '===================================================================';
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := 'Break Report - Session';
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := '===================================================================';
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := Format('Total Session Time: %.1f hours', [Self.GetSessionDuration / 3600000.0]);
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := Format('Total Break Time: %.1f minutes', [Self.TotalBreakTime / 60000.0]);
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := Format('Work Efficiency: %.1f%%', [Self.GetBreakEfficiency]);
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := Format('Total Breaks Taken: %d', [Length(Self.BreakHistory)]);
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := '===================================================================';
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := 'Break History:';
+  
+  for i := 0 to High(Self.BreakHistory) do
+  begin
+    Event := Self.BreakHistory[i];
+    
+    case Event.BreakType of
+      btMicro: BreakTypeName := 'MICRO';
+      btShort: BreakTypeName := 'SHORT';
+      btMedium: BreakTypeName := 'MEDIUM';
+      btLong: BreakTypeName := 'LONG';
+      btMeal: BreakTypeName := 'MEAL';
+      btRandom: BreakTypeName := 'RANDOM';
+    end;
+    
+    SetLength(Report, Length(Report) + 1);
+    Report[High(Report)] := Format('%s - %d seconds', [BreakTypeName, Event.DurationMS div 1000]);
+  end;
+  
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := '===================================================================';
+  
+  AllContent := '';
+  for i := 0 to High(Report) do
+  begin
+    if i > 0 then
+      AllContent := AllContent + #13#10;
+    AllContent := AllContent + Report[i];
+  end;
+  
+  try
+    FileHandle := RewriteFile(FileName, False);
+    WriteFileString(FileHandle, AllContent);
+    CloseFile(FileHandle);
+    Self.Logger.Info(Format('Break report saved to %s', [FileName]));
+  except
+    Self.Logger.Error('Failed to save break report');
+  end;
+end;

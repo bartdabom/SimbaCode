@@ -1,0 +1,169 @@
+// randomization_engine.simba
+
+type
+  TRandomizationEngine = record
+    FatigueLevel: Double; // 0.0 to 1.0
+    SessionStart: Int64;
+  end;
+
+// Private helper
+function TRandomizationEngine.BoxMullerGaussian(Mean, StdDev: Double): Double;
+var
+  u1, u2, z0: Double;
+begin
+  u1 := Random();
+  u2 := Random();
+  z0 := Sqrt(-2.0 * Ln(u1)) * Cos(2.0 * Pi * u2);
+  Result := Mean + StdDev * z0;
+end;
+
+// Initialization
+procedure TRandomizationEngine.Init;
+begin
+  Self.FatigueLevel := 0.0;
+  Self.SessionStart := GetTimeRunning();
+end;
+
+// Core randomization
+function TRandomizationEngine.GaussianRandom(Mean, StdDev: Double): Double;
+begin
+  Result := Self.BoxMullerGaussian(Mean, StdDev);
+end;
+
+function TRandomizationEngine.GaussianInt(Mean: Integer; StdDev: Double): Integer;
+begin
+  Result := Round(Self.GaussianRandom(Mean, StdDev));
+end;
+
+function TRandomizationEngine.WeightedRandom(Weights: TIntegerArray): Integer;
+var
+  TotalWeight, RandomValue, CurrentWeight, i: Integer;
+begin
+  TotalWeight := 0;
+  for i := 0 to High(Weights) do
+    TotalWeight := TotalWeight + Weights[i];
+
+  RandomValue := Random(TotalWeight);
+  CurrentWeight := 0;
+
+  for i := 0 to High(Weights) do
+  begin
+    CurrentWeight := CurrentWeight + Weights[i];
+    if RandomValue < CurrentWeight then
+    begin
+      Result := i;
+      Exit;
+    end;
+  end;
+
+  Result := High(Weights); // Fallback
+end;
+
+function TRandomizationEngine.RandomChoice(Choices: TStringArray): String;
+begin
+  Result := Choices[Random(Length(Choices))];
+end;
+
+// Sleep variations
+function TRandomizationEngine.GaussianSleep(MeanMS: Integer; StdDevMS: Double): Integer;
+var
+  SleepTime: Integer;
+begin
+  SleepTime := Self.GaussianInt(MeanMS, StdDevMS);
+  if SleepTime < 0 then
+    SleepTime := 0;
+  Result := SleepTime;
+end;
+
+function TRandomizationEngine.HumanSleep(MinMS, MaxMS: Integer): Integer;
+var
+  Mean, StdDev: Double;
+begin
+  Mean := (MinMS + MaxMS) / 2.0;
+  StdDev := (MaxMS - MinMS) / 6.0; // ~99.7% within range
+  Result := Self.GaussianSleep(Round(Mean), StdDev);
+
+  // Clamp to range
+  if Result < MinMS then Result := MinMS;
+  if Result > MaxMS then Result := MaxMS;
+end;
+
+function TRandomizationEngine.FatiguedSleep(BaseMS: Integer): Integer;
+var
+  FatigueMultiplier: Double;
+begin
+  // Fatigue adds 0% to 50% more delay
+  FatigueMultiplier := 1.0 + (Self.FatigueLevel * 0.5);
+  Result := Round(BaseMS * FatigueMultiplier);
+  Result := Result + Random(-10, 10); // Add noise
+end;
+
+function TRandomizationEngine.MicroPause: Integer;
+begin
+  Result := Self.HumanSleep(50, 150);
+end;
+
+function TRandomizationEngine.ThinkingPause: Integer;
+begin
+  Result := Self.HumanSleep(500, 2000);
+end;
+
+// Decision making
+function TRandomizationEngine.ShouldDoAction(SuccessRate: Double): Boolean;
+begin
+  Result := Random() < SuccessRate;
+end;
+
+function TRandomizationEngine.DecisionDelay: Integer;
+begin
+  // Humans don't decide instantly
+  Result := Self.HumanSleep(150, 450);
+end;
+
+// Pattern breaking
+function TRandomizationEngine.ShouldBreakPattern(BaseChance: Double): Boolean;
+begin
+  // Fatigue makes pattern-breaking more likely
+  Result := Random() < (BaseChance + (Self.FatigueLevel * 0.1));
+end;
+
+function TRandomizationEngine.RandomDeviation(BaseValue: Integer; DeviationPercent: Double): Integer;
+var
+  MaxDeviation: Integer;
+begin
+  MaxDeviation := Round(BaseValue * DeviationPercent);
+  Result := BaseValue + Random(-MaxDeviation, MaxDeviation);
+end;
+
+// Fatigue simulation
+procedure TRandomizationEngine.IncreaseFatigue(Amount: Double);
+begin
+  Self.FatigueLevel := Self.FatigueLevel + Amount;
+  if Self.FatigueLevel > 1.0 then
+    Self.FatigueLevel := 1.0;
+end;
+
+procedure TRandomizationEngine.ResetFatigue;
+begin
+  Self.FatigueLevel := 0.0;
+end;
+
+function TRandomizationEngine.GetFatigueLevel: Double;
+begin
+  Result := Self.FatigueLevel;
+end;
+
+// Mouse jitter enhancement
+function TRandomizationEngine.JitterAmount: Integer;
+begin
+  Result := Random(-3, 3);
+end;
+
+// Timing clusters (humans tend to act in bursts)
+function TRandomizationEngine.ClusteredDelay(MeanMS: Integer; ClusterChance: Double): Integer;
+begin
+  if Random() < ClusterChance then
+    Result := Self.HumanSleep(MeanMS div 3, MeanMS div 2) // Fast action in cluster
+  else
+    Result := Self.HumanSleep(MeanMS, MeanMS * 2); // Normal delay
+end;

@@ -1,0 +1,224 @@
+// vision_human.simba
+// NOTE: Simba has excellent built-in vision functions. Use those instead of this wrapper.
+// This file provides a simplified interface, but for best results use Simba's native:
+// - FindColor, FindColors, FindColorTolerance
+// - FindBitmap, FindBitmaps, FindBitmapIn
+// - FindDTM, FindDTMs
+// - MatchTemplate (for advanced template matching)
+
+type
+  TVisionDetector = record
+    RegionX, RegionY, RegionWidth, RegionHeight: Integer;
+  end;
+
+// Initialization
+procedure TVisionDetector.Init;
+begin
+  Self.RegionX := 0;
+  Self.RegionY := 0;
+  Self.RegionWidth := 800;
+  Self.RegionHeight := 600;
+end;
+
+procedure TVisionDetector.SetRegion(X, Y, Width, Height: Integer);
+begin
+  Self.RegionX := X;
+  Self.RegionY := Y;
+  Self.RegionWidth := Width;
+  Self.RegionHeight := Height;
+end;
+
+// Color finding (use Simba's built-in FindColor instead)
+function TVisionDetector.FindPixel(Color: Integer; out Point: TPoint; Tolerance: Integer = 10): Boolean;
+begin
+  // Use Simba's built-in FindColor function:
+  Result := FindColor(Point.X, Point.Y, Color, 
+                     Self.RegionX, Self.RegionY, 
+                     Self.RegionX + Self.RegionWidth, 
+                     Self.RegionY + Self.RegionHeight);
+end;
+
+function TVisionDetector.FindAllPixels(Color: Integer; Tolerance: Integer = 10): TPointArray;
+var
+  TPA: TPointArray;
+begin
+  // Use Simba's built-in FindColors function:
+  if FindColors(TPA, Color,
+                Self.RegionX, Self.RegionY,
+                Self.RegionX + Self.RegionWidth,
+                Self.RegionY + Self.RegionHeight) then
+    Result := TPA
+  else
+    SetLength(Result, 0);
+end;
+
+// Bitmap finding (use Simba's built-in FindBitmap instead)
+function TVisionDetector.FindTemplate(BitmapHandle: Integer; out CenterPoint: TPoint; Tolerance: Integer = 10): Boolean;
+var
+  X, Y: Integer;
+begin
+  // Use Simba's built-in FindBitmap function:
+  Result := FindBitmap(BitmapHandle, X, Y,
+                      Self.RegionX, Self.RegionY,
+                      Self.RegionX + Self.RegionWidth,
+                      Self.RegionY + Self.RegionHeight);
+  
+  if Result then
+  begin
+    // Calculate center point
+    CenterPoint.X := X + (GetBitmapWidth(BitmapHandle) div 2);
+    CenterPoint.Y := Y + (GetBitmapHeight(BitmapHandle) div 2);
+  end;
+end;
+
+function TVisionDetector.FindAllTemplates(BitmapHandle: Integer; Tolerance: Integer = 10): TPointArray;
+var
+  TPA: TPointArray;
+  i, BmpWidth, BmpHeight: Integer;
+begin
+  // Use Simba's built-in FindBitmaps function:
+  if FindBitmaps(BitmapHandle, TPA,
+                 Self.RegionX, Self.RegionY,
+                 Self.RegionX + Self.RegionWidth,
+                 Self.RegionY + Self.RegionHeight) then
+  begin
+    // Convert to center points
+    BmpWidth := GetBitmapWidth(BitmapHandle);
+    BmpHeight := GetBitmapHeight(BitmapHandle);
+    
+    for i := 0 to High(TPA) do
+    begin
+      TPA[i].X := TPA[i].X + (BmpWidth div 2);
+      TPA[i].Y := TPA[i].Y + (BmpHeight div 2);
+    end;
+    
+    Result := TPA;
+  end
+  else
+    SetLength(Result, 0);
+end;
+
+// Count matches
+function TVisionDetector.CountTemplateMatches(BitmapHandle: Integer; Tolerance: Integer = 10): Integer;
+var
+  TPA: TPointArray;
+begin
+  if FindBitmaps(BitmapHandle, TPA,
+                 Self.RegionX, Self.RegionY,
+                 Self.RegionX + Self.RegionWidth,
+                 Self.RegionY + Self.RegionHeight) then
+    Result := Length(TPA)
+  else
+    Result := 0;
+end;
+
+// Utility: Check if color exists in region
+function TVisionDetector.ColorExists(Color: Integer; Tolerance: Integer = 10): Boolean;
+var
+  X, Y: Integer;
+begin
+  Result := FindColor(X, Y, Color,
+                     Self.RegionX, Self.RegionY,
+                     Self.RegionX + Self.RegionWidth,
+                     Self.RegionY + Self.RegionHeight);
+end;
+
+// Utility: Check if bitmap exists in region
+function TVisionDetector.TemplateExists(BitmapHandle: Integer; Tolerance: Integer = 10): Boolean;
+var
+  X, Y: Integer;
+begin
+  Result := FindBitmap(BitmapHandle, X, Y,
+                      Self.RegionX, Self.RegionY,
+                      Self.RegionX + Self.RegionWidth,
+                      Self.RegionY + Self.RegionHeight);
+end;
+
+// Get pixel color at specific position
+function TVisionDetector.GetPixelColor(X, Y: Integer): Integer;
+begin
+  Result := GetColor(X, Y);
+end;
+
+// Wait for template to appear
+function TVisionDetector.WaitForTemplate(BitmapHandle: Integer; TimeoutMS: Integer; CheckIntervalMS: Integer = 100): Boolean;
+var
+  StartTime: Int64;
+  X, Y: Integer;
+begin
+  StartTime := GetTimeRunning();
+  
+  while (GetTimeRunning() - StartTime) < TimeoutMS do
+  begin
+    if FindBitmap(BitmapHandle, X, Y,
+                 Self.RegionX, Self.RegionY,
+                 Self.RegionX + Self.RegionWidth,
+                 Self.RegionY + Self.RegionHeight) then
+    begin
+      Result := True;
+      Exit;
+    end;
+    
+    Sleep(CheckIntervalMS);
+  end;
+  
+  Result := False;
+end;
+
+// Wait for color to appear
+function TVisionDetector.WaitForColor(Color: Integer; TimeoutMS: Integer; CheckIntervalMS: Integer = 100): Boolean;
+var
+  StartTime: Int64;
+  X, Y: Integer;
+begin
+  StartTime := GetTimeRunning();
+  
+  while (GetTimeRunning() - StartTime) < TimeoutMS do
+  begin
+    if FindColor(X, Y, Color,
+                Self.RegionX, Self.RegionY,
+                Self.RegionX + Self.RegionWidth,
+                Self.RegionY + Self.RegionHeight) then
+    begin
+      Result := True;
+      Exit;
+    end;
+    
+    Sleep(CheckIntervalMS);
+  end;
+  
+  Result := False;
+end;
+
+// ============================================================================
+// IMPORTANT NOTES FOR USING SIMBA'S VISION FUNCTIONS:
+// ============================================================================
+// 
+// 1. LOAD BITMAPS:
+//    BmpHandle := LoadBitmap('path/to/image.png');
+//    // Use BmpHandle with FindBitmap
+//    FreeBitmap(BmpHandle); // When done
+//
+// 2. FIND COLORS:
+//    if FindColor(X, Y, ColorValue, X1, Y1, X2, Y2) then
+//      WriteLn('Found at: ', X, ', ', Y);
+//
+// 3. FIND BITMAPS:
+//    if FindBitmap(BmpHandle, X, Y, X1, Y1, X2, Y2) then
+//      WriteLn('Found bitmap at: ', X, ', ', Y);
+//
+// 4. FIND MULTIPLE:
+//    if FindColors(TPA, ColorValue, X1, Y1, X2, Y2) then
+//      WriteLn('Found ', Length(TPA), ' matches');
+//
+// 5. COLOR TOLERANCE:
+//    if FindColorTolerance(X, Y, ColorValue, X1, Y1, X2, Y2, Tolerance) then
+//      WriteLn('Found with tolerance');
+//
+// 6. DTM (Deformable Template Matching):
+//    DTM := DTMFromString('DTM_string_here');
+//    if FindDTM(DTM, X, Y, X1, Y1, X2, Y2) then
+//      WriteLn('Found DTM at: ', X, ', ', Y);
+//    FreeDTM(DTM);
+//
+// ============================================================================

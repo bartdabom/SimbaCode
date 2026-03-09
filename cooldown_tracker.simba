@@ -1,0 +1,492 @@
+// cooldown_tracker.simba
+
+type
+  TCooldownInfo = record
+    Name: String;
+    BaseCooldownMS: Integer;
+    ActualCooldownMS: Integer;
+    LastUsed: Int64;
+    IsReady: Boolean;
+    UseCount: Integer;
+  end;
+
+  TCooldownEntry = record
+    Key: String;
+    Value: TCooldownInfo;
+  end;
+
+  TCooldownTracker = record
+    Cooldowns: array of TCooldownEntry;
+    StateManager: TGameStateManager;
+    Logger: TActionLogger;
+    RandEngine: TRandomizationEngine;
+    EnableRandomization: Boolean;
+    RandomVariancePercent: Double;
+  end;
+
+// Private helpers
+function TCooldownTracker.FindCooldownIndex(const Name: String): Integer;
+var
+  i: Integer;
+begin
+  Result := -1;
+  for i := 0 to High(Self.Cooldowns) do
+  begin
+    if Self.Cooldowns[i].Key = Name then
+    begin
+      Result := i;
+      Exit;
+    end;
+  end;
+end;
+
+function TCooldownTracker.CalculateRandomizedCooldown(BaseCooldown: Integer): Integer;
+begin
+  if Self.EnableRandomization then
+    Result := Self.RandEngine.RandomDeviation(BaseCooldown, Self.RandomVariancePercent)
+  else
+    Result := BaseCooldown;
+end;
+
+procedure TCooldownTracker.SetCooldownValue(const Name: String; Info: TCooldownInfo);
+var
+  Idx: Integer;
+begin
+  Idx := Self.FindCooldownIndex(Name);
+  if Idx >= 0 then
+  begin
+    Self.Cooldowns[Idx].Value := Info;
+  end
+  else
+  begin
+    SetLength(Self.Cooldowns, Length(Self.Cooldowns) + 1);
+    Self.Cooldowns[High(Self.Cooldowns)].Key := Name;
+    Self.Cooldowns[High(Self.Cooldowns)].Value := Info;
+  end;
+end;
+
+// Initialization
+procedure TCooldownTracker.Init(var StateManager: TGameStateManager;
+                                 var Logger: TActionLogger;
+                                 var RandEngine: TRandomizationEngine;
+                                 EnableRandomization: Boolean = True;
+                                 VariancePercent: Double = 0.1);
+begin
+  SetLength(Self.Cooldowns, 0);
+  Self.StateManager := StateManager;
+  Self.Logger := Logger;
+  Self.RandEngine := RandEngine;
+  Self.EnableRandomization := EnableRandomization;
+  Self.RandomVariancePercent := VariancePercent;
+
+  Self.Logger.Info('CooldownTracker initialized');
+end;
+
+// Cleanup
+procedure TCooldownTracker.Free;
+begin
+  SetLength(Self.Cooldowns, 0);
+  Self.Logger.Info('CooldownTracker destroyed');
+end;
+
+// Cooldown registration
+procedure TCooldownTracker.RegisterCooldown(const Name: String; CooldownMS: Integer);
+var
+  Info: TCooldownInfo;
+begin
+  Info.Name := Name;
+  Info.BaseCooldownMS := CooldownMS;
+  Info.ActualCooldownMS := Self.CalculateRandomizedCooldown(CooldownMS);
+  Info.LastUsed := 0;
+  Info.IsReady := True;
+  Info.UseCount := 0;
+
+  Self.SetCooldownValue(Name, Info);
+  Self.Logger.Debug(Format('Registered cooldown: %s (%d ms)', [Name, CooldownMS]));
+end;
+
+procedure TCooldownTracker.UnregisterCooldown(const Name: String);
+var
+  Idx, i: Integer;
+begin
+  Idx := Self.FindCooldownIndex(Name);
+  if Idx >= 0 then
+  begin
+    for i := Idx to High(Self.Cooldowns) - 1 do
+      Self.Cooldowns[i] := Self.Cooldowns[i + 1];
+    SetLength(Self.Cooldowns, Length(Self.Cooldowns) - 1);
+    
+    Self.Logger.Debug(Format('Unregistered cooldown: %s', [Name]));
+  end;
+end;
+
+// Usage tracking
+procedure TCooldownTracker.UseAbility(const Name: String);
+var
+  Info: TCooldownInfo;
+  Idx: Integer;
+begin
+  Idx := Self.FindCooldownIndex(Name);
+  if Idx < 0 then
+  begin
+    Self.Logger.Warning(Format('Attempted to use unregistered cooldown: %s', [Name]));
+    Exit;
+  end;
+
+  Info := Self.Cooldowns[Idx].Value;
+  Info.LastUsed := GetTimeRunning();
+  Info.ActualCooldownMS := Self.CalculateRandomizedCooldown(Info.BaseCooldownMS);
+  Info.IsReady := False;
+  Info.UseCount := Info.UseCount + 1;
+
+  Self.Cooldowns[Idx].Value := Info;
+
+  Self.Logger.LogAction('UseCooldown', Format('%s (CD: %d ms)', [Name, Info.ActualCooldownMS]));
+  Self.StateManager.SetBool(Format('CD_%s_Ready', [Name]), False);
+end;
+
+procedure TCooldownTracker.UseAbilityWithCustomCooldown(const Name: String; CustomCooldownMS: Integer);
+var
+  Info: TCooldownInfo;
+  Idx: Integer;
+begin
+  Idx := Self.FindCooldownIndex(Name);
+  if Idx < 0 then
+  begin
+    Self.Logger.Warning(Format('Attempted to use unregistered cooldown: %s', [Name]));
+    Exit;
+  end;
+
+  Info := Self.Cooldowns[Idx].Value;
+  Info.LastUsed := GetTimeRunning();
+  Info.ActualCooldownMS := CustomCooldownMS;
+  Info.IsReady := False;
+  Info.UseCount := Info.UseCount + 1;
+
+  Self.Cooldowns[Idx].Value := Info;
+
+  Self.Logger.LogAction('UseCooldown', Format('%s (Custom CD: %d ms)', [Name, CustomCooldownMS]));
+end;
+
+function TCooldownTracker.CanUseAbility(const Name: String): Boolean;
+var
+  Info: TCooldownInfo;
+  ElapsedMS: Int64;
+  Idx: Integer;
+begin
+  Result := False;
+
+  Idx := Self.FindCooldownIndex(Name);
+  if Idx < 0 then
+    Exit;
+
+  Info := Self.Cooldowns[Idx].Value;
+
+  if Info.LastUsed = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+
+  ElapsedMS := GetTimeRunning() - Info.LastUsed;
+  Result := (ElapsedMS >= Info.ActualCooldownMS);
+
+  // Update ready state
+  if Result and not Info.IsReady then
+  begin
+    Info.IsReady := True;
+    Self.Cooldowns[Idx].Value := Info;
+    Self.StateManager.SetBool(Format('CD_%s_Ready', [Name]), True);
+    Self.Logger.Debug(Format('Cooldown ready: %s', [Name]));
+  end;
+end;
+
+function TCooldownTracker.GetTimeUntilReady(const Name: String): Integer;
+var
+  Info: TCooldownInfo;
+  ElapsedMS: Int64;
+  Idx: Integer;
+begin
+  Result := 0;
+
+  Idx := Self.FindCooldownIndex(Name);
+  if Idx < 0 then
+    Exit;
+
+  Info := Self.Cooldowns[Idx].Value;
+
+  if Info.LastUsed = 0 then
+    Exit;
+
+  ElapsedMS := GetTimeRunning() - Info.LastUsed;
+  if ElapsedMS < Info.ActualCooldownMS then
+    Result := Info.ActualCooldownMS - ElapsedMS
+  else
+    Result := 0;
+end;
+
+function TCooldownTracker.GetTimeSinceLastUse(const Name: String): Integer;
+var
+  Info: TCooldownInfo;
+  Idx: Integer;
+begin
+  Result := -1;
+
+  Idx := Self.FindCooldownIndex(Name);
+  if Idx < 0 then
+    Exit;
+
+  Info := Self.Cooldowns[Idx].Value;
+
+  if Info.LastUsed = 0 then
+    Result := -1
+  else
+    Result := GetTimeRunning() - Info.LastUsed;
+end;
+
+// Cooldown queries
+function TCooldownTracker.IsOnCooldown(const Name: String): Boolean;
+begin
+  Result := not Self.CanUseAbility(Name);
+end;
+
+function TCooldownTracker.GetAllCooldowns: TStringArray;
+var
+  i: Integer;
+begin
+  SetLength(Result, Length(Self.Cooldowns));
+  for i := 0 to High(Self.Cooldowns) do
+    Result[i] := Self.Cooldowns[i].Key;
+end;
+
+function TCooldownTracker.GetReadyCooldowns: TStringArray;
+var
+  i, Count: Integer;
+  TempList: TStringArray;
+begin
+  SetLength(TempList, Length(Self.Cooldowns));
+  Count := 0;
+  
+  for i := 0 to High(Self.Cooldowns) do
+  begin
+    if Self.CanUseAbility(Self.Cooldowns[i].Key) then
+    begin
+      TempList[Count] := Self.Cooldowns[i].Key;
+      Inc(Count);
+    end;
+  end;
+  
+  SetLength(Result, Count);
+  for i := 0 to Count - 1 do
+    Result[i] := TempList[i];
+end;
+
+function TCooldownTracker.GetActiveCooldowns: TStringArray;
+var
+  i, Count: Integer;
+  TempList: TStringArray;
+begin
+  SetLength(TempList, Length(Self.Cooldowns));
+  Count := 0;
+  
+  for i := 0 to High(Self.Cooldowns) do
+  begin
+    if Self.IsOnCooldown(Self.Cooldowns[i].Key) then
+    begin
+      TempList[Count] := Self.Cooldowns[i].Key;
+      Inc(Count);
+    end;
+  end;
+  
+  SetLength(Result, Count);
+  for i := 0 to Count - 1 do
+    Result[i] := TempList[i];
+end;
+
+// Waiting utilities
+procedure TCooldownTracker.WaitForCooldown(const Name: String; CheckIntervalMS: Integer = 100);
+var
+  TimeRemaining: Integer;
+begin
+  Self.Logger.Info(Format('Waiting for cooldown: %s', [Name]));
+
+  while Self.IsOnCooldown(Name) do
+  begin
+    TimeRemaining := Self.GetTimeUntilReady(Name);
+    if TimeRemaining > 0 then
+    begin
+      if CheckIntervalMS < TimeRemaining then
+        Sleep(CheckIntervalMS)
+      else
+        Sleep(TimeRemaining);
+    end
+    else
+      Break;
+  end;
+
+  Self.Logger.Info(Format('Cooldown ready: %s', [Name]));
+end;
+
+function TCooldownTracker.WaitForAnyCooldown(const Names: TStringArray; TimeoutMS: Integer = 60000): String;
+var
+  StartTime: Int64;
+  ElapsedMS: Int64;
+  i: Integer;
+begin
+  Result := '';
+  StartTime := GetTimeRunning();
+
+  Self.Logger.Info(Format('Waiting for any cooldown from %d options', [Length(Names)]));
+
+  while True do
+  begin
+    for i := 0 to High(Names) do
+    begin
+      if Self.CanUseAbility(Names[i]) then
+      begin
+        Result := Names[i];
+        Self.Logger.Info(Format('Cooldown ready: %s', [Result]));
+        Exit;
+      end;
+    end;
+
+    ElapsedMS := GetTimeRunning() - StartTime;
+    if ElapsedMS >= TimeoutMS then
+    begin
+      Self.Logger.Warning('WaitForAnyCooldown timed out');
+      Exit;
+    end;
+
+    Sleep(100);
+  end;
+end;
+
+// Statistics
+function TCooldownTracker.GetUseCount(const Name: String): Integer;
+var
+  Idx: Integer;
+begin
+  Idx := Self.FindCooldownIndex(Name);
+  if Idx >= 0 then
+    Result := Self.Cooldowns[Idx].Value.UseCount
+  else
+    Result := 0;
+end;
+
+function TCooldownTracker.GetAverageCooldown(const Name: String): Integer;
+var
+  Idx: Integer;
+begin
+  Idx := Self.FindCooldownIndex(Name);
+  if Idx >= 0 then
+    Result := Self.Cooldowns[Idx].Value.BaseCooldownMS
+  else
+    Result := 0;
+end;
+
+// Advanced features
+procedure TCooldownTracker.ResetCooldown(const Name: String);
+var
+  Info: TCooldownInfo;
+  Idx: Integer;
+begin
+  Idx := Self.FindCooldownIndex(Name);
+  if Idx >= 0 then
+  begin
+    Info := Self.Cooldowns[Idx].Value;
+    Info.LastUsed := 0;
+    Info.IsReady := True;
+    Self.Cooldowns[Idx].Value := Info;
+
+    Self.Logger.Debug(Format('Reset cooldown: %s', [Name]));
+    Self.StateManager.SetBool(Format('CD_%s_Ready', [Name]), True);
+  end;
+end;
+
+procedure TCooldownTracker.ResetAllCooldowns;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Self.Cooldowns) do
+    Self.ResetCooldown(Self.Cooldowns[i].Key);
+
+  Self.Logger.Info('All cooldowns reset');
+end;
+
+procedure TCooldownTracker.ModifyCooldown(const Name: String; NewCooldownMS: Integer);
+var
+  Info: TCooldownInfo;
+  Idx: Integer;
+begin
+  Idx := Self.FindCooldownIndex(Name);
+  if Idx >= 0 then
+  begin
+    Info := Self.Cooldowns[Idx].Value;
+    Info.BaseCooldownMS := NewCooldownMS;
+    Self.Cooldowns[Idx].Value := Info;
+
+    Self.Logger.Debug(Format('Modified cooldown: %s -> %d ms', [Name, NewCooldownMS]));
+  end;
+end;
+
+// State management
+procedure TCooldownTracker.UpdateAllStates;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Self.Cooldowns) do
+    Self.CanUseAbility(Self.Cooldowns[i].Key);
+end;
+
+procedure TCooldownTracker.SaveCooldownReport(const FileName: String);
+var
+  Report: TStringArray;
+  i, Idx: Integer;
+  Info: TCooldownInfo;
+  ReadyStr: String;
+  FileHandle: Integer;
+  AllContent: String;
+begin
+  SetLength(Report, 0);
+  
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := '═══════════════════════════════════════════════════════════';
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := 'Cooldown Report';
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := '═══════════════════════════════════════════════════════════';
+
+  for i := 0 to High(Self.Cooldowns) do
+  begin
+    Info := Self.Cooldowns[i].Value;
+    if Self.CanUseAbility(Self.Cooldowns[i].Key) then
+      ReadyStr := 'True'
+    else
+      ReadyStr := 'False';
+      
+    SetLength(Report, Length(Report) + 1);
+    Report[High(Report)] := Format('%s | CD: %d ms | Uses: %d | Ready: %s',
+      [Info.Name, Info.BaseCooldownMS, Info.UseCount, ReadyStr]);
+  end;
+
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := '═══════════════════════════════════════════════════════════';
+  
+  // Write to file
+  AllContent := '';
+  for i := 0 to High(Report) do
+  begin
+    if i > 0 then
+      AllContent := AllContent + #13#10;
+    AllContent := AllContent + Report[i];
+  end;
+  
+  try
+    FileHandle := RewriteFile(FileName, False);
+    WriteFileString(FileHandle, AllContent);
+    CloseFile(FileHandle);
+    Self.Logger.Info(Format('Cooldown report saved to %s', [FileName]));
+  except
+    Self.Logger.Error('Failed to save cooldown report');
+  end;
+end;

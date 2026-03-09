@@ -1,0 +1,246 @@
+// mouse_idle_simulation.simba
+
+type
+  TIdleMouseBehavior = (imbStationary, imbMicroMovements, imbWander, imbCircle, imbFidget);
+
+  TMouseIdleSimulation = record
+    StateManager: TGameStateManager;
+    Logger: TActionLogger;
+    RandEngine: TRandomizationEngine;
+    
+    Enabled: Boolean;
+    IdleThresholdMS: Integer;
+    LastMouseMove: Int64;
+    LastIdleSimulation: Int64;
+  end;
+
+// Private behaviors
+procedure TMouseIdleSimulation.SimulateMicroMovements;
+var
+  CurrentX, CurrentY: Integer;
+  i, MoveCount: Integer;
+begin
+  GetMousePos(CurrentX, CurrentY);
+  MoveCount := Random(2, 5);
+  Self.Logger.Debug(Format('Simulating micro movements (%d moves)', [MoveCount]));
+  
+  for i := 1 to MoveCount do
+  begin
+    MoveMouseHuman(CurrentX + Random(-3, 3), CurrentY + Random(-3, 3));
+    Sleep(Self.RandEngine.HumanSleep(50, 200));
+  end;
+  
+  Self.UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.SimulateWander;
+var
+  CurrentX, CurrentY: Integer;
+  TargetX, TargetY: Integer;
+begin
+  GetMousePos(CurrentX, CurrentY);
+  TargetX := CurrentX + Random(-100, 100);
+  TargetY := CurrentY + Random(-100, 100);
+  
+  if TargetX < 50 then TargetX := 50;
+  if TargetX > 1870 then TargetX := 1870;
+  if TargetY < 50 then TargetY := 50;
+  if TargetY > 1030 then TargetY := 1030;
+  
+  Self.Logger.Debug(Format('Mouse wandering to (%d, %d)', [TargetX, TargetY]));
+  MoveMouseHuman(TargetX, TargetY);
+  Sleep(Self.RandEngine.HumanSleep(500, 1500));
+  Self.UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.SimulateCircle;
+var
+  CurrentX, CurrentY: Integer;
+  CenterX, CenterY: Integer;
+  Radius, Angle, i: Integer;
+  X, Y: Integer;
+begin
+  GetMousePos(CurrentX, CurrentY);
+  CenterX := CurrentX;
+  CenterY := CurrentY;
+  Radius := Random(20, 40);
+  
+  Self.Logger.Debug('Simulating circle mouse movement');
+  
+  for i := 0 to 12 do
+  begin
+    Angle := (i * 30) mod 360;
+    X := CenterX + Round(Radius * Cos(Angle * Pi / 180));
+    Y := CenterY + Round(Radius * Sin(Angle * Pi / 180));
+    MoveMouseHuman(X, Y);
+    Sleep(Self.RandEngine.HumanSleep(50, 150));
+  end;
+  
+  Self.UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.SimulateFidget;
+var
+  CurrentX, CurrentY: Integer;
+  i: Integer;
+begin
+  GetMousePos(CurrentX, CurrentY);
+  Self.Logger.Debug('Simulating fidget movements');
+  
+  for i := 1 to Random(3, 7) do
+  begin
+    MoveMouseHuman(
+      CurrentX + Random(-15, 15),
+      CurrentY + Random(-15, 15)
+    );
+    Sleep(Self.RandEngine.HumanSleep(100, 300));
+  end;
+  
+  Self.UpdateLastMouseMove;
+end;
+
+// Initialization
+procedure TMouseIdleSimulation.Init(var StateManager: TGameStateManager;
+                                     var Logger: TActionLogger;
+                                     var RandEngine: TRandomizationEngine);
+begin
+  Self.StateManager := StateManager;
+  Self.Logger := Logger;
+  Self.RandEngine := RandEngine;
+  Self.Enabled := True;
+  Self.IdleThresholdMS := 3000;
+  Self.LastMouseMove := GetTimeRunning();
+  Self.LastIdleSimulation := GetTimeRunning();
+  Self.Logger.Info('MouseIdleSimulation initialized');
+end;
+
+// Cleanup
+procedure TMouseIdleSimulation.Free;
+begin
+  Self.Logger.Info('MouseIdleSimulation destroyed');
+end;
+
+// Core idle simulation
+procedure TMouseIdleSimulation.UpdateLastMouseMove;
+begin
+  Self.LastMouseMove := GetTimeRunning();
+end;
+
+function TMouseIdleSimulation.GetIdleTime: Int64;
+begin
+  Result := GetTimeRunning() - Self.LastMouseMove;
+end;
+
+function TMouseIdleSimulation.ShouldSimulateIdle: Boolean;
+var
+  IdleTime, TimeSinceLastSim: Int64;
+begin
+  Result := False;
+  if not Self.Enabled then Exit;
+  
+  IdleTime := Self.GetIdleTime;
+  TimeSinceLastSim := GetTimeRunning() - Self.LastIdleSimulation;
+  
+  Result := (IdleTime >= Self.IdleThresholdMS) and (TimeSinceLastSim >= 2000);
+end;
+
+procedure TMouseIdleSimulation.SimulateIdleBehavior;
+var
+  Behavior: TIdleMouseBehavior;
+begin
+  if not Self.ShouldSimulateIdle then Exit;
+  
+  Behavior := TIdleMouseBehavior(Random(0, 5));
+  
+  case Behavior of
+    imbStationary: Self.Logger.Debug('Mouse idle: stationary');
+    imbMicroMovements: Self.SimulateMicroMovements;
+    imbWander: Self.SimulateWander;
+    imbCircle: Self.SimulateCircle;
+    imbFidget: Self.SimulateFidget;
+  end;
+  
+  Self.LastIdleSimulation := GetTimeRunning();
+end;
+
+// Specific behaviors
+procedure TMouseIdleSimulation.RandomMouseMovement;
+var
+  CurrentX, CurrentY: Integer;
+begin
+  GetMousePos(CurrentX, CurrentY);
+  MoveMouseHuman(
+    CurrentX + Random(-30, 30),
+    CurrentY + Random(-30, 30)
+  );
+  Self.UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.HoverOverGameElement;
+begin
+  Self.Logger.Debug('Hovering over game element');
+  Sleep(Self.RandEngine.HumanSleep(500, 1500));
+  Self.UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.CheckMinimapIdle;
+begin
+  Self.Logger.Debug('Checking minimap (idle)');
+  MoveMouseHuman(700 + Random(-20, 20), 100 + Random(-20, 20));
+  Sleep(Self.RandEngine.HumanSleep(800, 1500));
+  Self.UpdateLastMouseMove;
+end;
+
+procedure TMouseIdleSimulation.ReadChatIdle;
+begin
+  Self.Logger.Debug('Reading chat (idle)');
+  MoveMouseHuman(200 + Random(-30, 30), 900 + Random(-20, 20));
+  Sleep(Self.RandEngine.HumanSleep(1000, 2000));
+  Self.UpdateLastMouseMove;
+end;
+
+// Configuration
+procedure TMouseIdleSimulation.Enable(Enabled: Boolean);
+var
+  StatusStr: String;
+begin
+  Self.Enabled := Enabled;
+  if Enabled then
+    StatusStr := 'enabled'
+  else
+    StatusStr := 'disabled';
+  Self.Logger.Info(Format('Mouse idle simulation %s', [StatusStr]));
+end;
+
+procedure TMouseIdleSimulation.SetIdleThreshold(ThresholdMS: Integer);
+begin
+  Self.IdleThresholdMS := ThresholdMS;
+  Self.Logger.Debug(Format('Idle threshold set to %d ms', [ThresholdMS]));
+end;
+
+// Integration with waiting
+procedure TMouseIdleSimulation.IdleWhileWaiting(WaitTimeMS: Integer);
+var
+  StartTime: Int64;
+  ElapsedMS: Int64;
+begin
+  StartTime := GetTimeRunning();
+  Self.Logger.Debug(Format('Simulating idle during %d ms wait', [WaitTimeMS]));
+  
+  while True do
+  begin
+    ElapsedMS := GetTimeRunning() - StartTime;
+    if ElapsedMS >= WaitTimeMS then Break;
+    
+    if Self.ShouldSimulateIdle then
+      Self.SimulateIdleBehavior;
+    
+    Sleep(500);
+  end;
+end;
+
+procedure TMouseIdleSimulation.CheckAndSimulate;
+begin
+  if Self.ShouldSimulateIdle then
+    Self.SimulateIdleBehavior;
+end;

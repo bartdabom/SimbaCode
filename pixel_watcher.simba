@@ -1,0 +1,439 @@
+// pixel_watcher.simba
+
+type
+  TWatchRegion = record
+    Name: String;
+    X, Y: Integer;
+    Width, Height: Integer;
+    Active: Boolean;
+  end;
+
+  TRegionState = record
+    Key: String;
+    Color: Integer;
+  end;
+
+  TTemplateEntry = record
+    Key: String;
+    BitmapHandle: Integer;
+  end;
+
+  TPixelWatcher = record
+    VisionDetector: TVisionDetector;
+    StateManager: TGameStateManager;
+    Logger: TActionLogger;
+    RandEngine: TRandomizationEngine;
+    
+    WatchRegions: array of TWatchRegion;
+    RegionStates: array of TRegionState;
+    TemplateCache: array of TTemplateEntry;
+    
+    Monitoring: Boolean;
+    CheckIntervalMS: Integer;
+    DebounceMS: Integer;
+  end;
+
+// Private helpers
+function TPixelWatcher.FindRegionIndex(const Name: String): Integer;
+var
+  i: Integer;
+begin
+  Result := -1;
+  for i := 0 to High(Self.WatchRegions) do
+    if Self.WatchRegions[i].Name = Name then
+    begin
+      Result := i;
+      Exit;
+    end;
+end;
+
+function TPixelWatcher.FindStateIndex(const Name: String): Integer;
+var
+  i: Integer;
+begin
+  Result := -1;
+  for i := 0 to High(Self.RegionStates) do
+    if Self.RegionStates[i].Key = Name then
+    begin
+      Result := i;
+      Exit;
+    end;
+end;
+
+function TPixelWatcher.FindTemplateIndex(const Name: String): Integer;
+var
+  i: Integer;
+begin
+  Result := -1;
+  for i := 0 to High(Self.TemplateCache) do
+    if Self.TemplateCache[i].Key = Name then
+    begin
+      Result := i;
+      Exit;
+    end;
+end;
+
+function TPixelWatcher.GetRegionColor(const Region: TWatchRegion): Integer;
+var
+  CenterX, CenterY: Integer;
+begin
+  CenterX := Region.X + (Region.Width div 2);
+  CenterY := Region.Y + (Region.Height div 2);
+  Result := GetColor(CenterX, CenterY);
+end;
+
+function TPixelWatcher.HasRegionChanged(const RegionName: String; CurrentColor: Integer): Boolean;
+var
+  Idx: Integer;
+  OldColor: Integer;
+begin
+  Idx := Self.FindStateIndex(RegionName);
+  if Idx >= 0 then
+  begin
+    OldColor := Self.RegionStates[Idx].Color;
+    Result := (OldColor <> CurrentColor);
+  end
+  else
+    Result := True;
+end;
+
+// Initialization
+procedure TPixelWatcher.Init(var VisionDetector: TVisionDetector;
+                              var StateManager: TGameStateManager;
+                              var Logger: TActionLogger;
+                              var RandEngine: TRandomizationEngine);
+begin
+  Self.VisionDetector := VisionDetector;
+  Self.StateManager := StateManager;
+  Self.Logger := Logger;
+  Self.RandEngine := RandEngine;
+  
+  SetLength(Self.WatchRegions, 0);
+  SetLength(Self.RegionStates, 0);
+  SetLength(Self.TemplateCache, 0);
+  
+  Self.Monitoring := False;
+  Self.CheckIntervalMS := 500;
+  Self.DebounceMS := 200;
+  
+  Self.Logger.Info('PixelWatcher initialized');
+end;
+
+// Cleanup
+procedure TPixelWatcher.Free;
+var
+  i: Integer;
+begin
+  Self.StopMonitoring;
+  
+  for i := 0 to High(Self.TemplateCache) do
+    if Self.TemplateCache[i].BitmapHandle >= 0 then
+      FreeBitmap(Self.TemplateCache[i].BitmapHandle);
+  
+  SetLength(Self.WatchRegions, 0);
+  SetLength(Self.RegionStates, 0);
+  SetLength(Self.TemplateCache, 0);
+  
+  Self.Logger.Info('PixelWatcher destroyed');
+end;
+
+// Region management
+procedure TPixelWatcher.AddWatchRegion(const Name: String; X, Y, Width, Height: Integer);
+var
+  Region: TWatchRegion;
+begin
+  Region.Name := Name;
+  Region.X := X;
+  Region.Y := Y;
+  Region.Width := Width;
+  Region.Height := Height;
+  Region.Active := True;
+  
+  SetLength(Self.WatchRegions, Length(Self.WatchRegions) + 1);
+  Self.WatchRegions[High(Self.WatchRegions)] := Region;
+  
+  Self.Logger.Debug(Format('Added watch region: %s at (%d,%d) %dx%d', [Name, X, Y, Width, Height]));
+end;
+
+procedure TPixelWatcher.RemoveWatchRegion(const Name: String);
+var
+  Idx, i: Integer;
+begin
+  Idx := Self.FindRegionIndex(Name);
+  if Idx >= 0 then
+  begin
+    for i := Idx to High(Self.WatchRegions) - 1 do
+      Self.WatchRegions[i] := Self.WatchRegions[i + 1];
+    SetLength(Self.WatchRegions, Length(Self.WatchRegions) - 1);
+    
+    // Remove from states too
+    Idx := Self.FindStateIndex(Name);
+    if Idx >= 0 then
+    begin
+      for i := Idx to High(Self.RegionStates) - 1 do
+        Self.RegionStates[i] := Self.RegionStates[i + 1];
+      SetLength(Self.RegionStates, Length(Self.RegionStates) - 1);
+    end;
+    
+    Self.Logger.Debug(Format('Removed watch region: %s', [Name]));
+  end;
+end;
+
+procedure TPixelWatcher.EnableRegion(const RegionName: String; Enable: Boolean);
+var
+  Idx: Integer;
+  StatusStr: String;
+begin
+  Idx := Self.FindRegionIndex(RegionName);
+  if Idx >= 0 then
+  begin
+    Self.WatchRegions[Idx].Active := Enable;
+    if Enable then
+      StatusStr := 'enabled'
+    else
+      StatusStr := 'disabled';
+    Self.Logger.Debug(Format('Region %s %s', [RegionName, StatusStr]));
+  end;
+end;
+
+procedure TPixelWatcher.ClearAllRegions;
+begin
+  SetLength(Self.WatchRegions, 0);
+  SetLength(Self.RegionStates, 0);
+  Self.Logger.Info('All watch regions cleared');
+end;
+
+// Template management
+procedure TPixelWatcher.LoadTemplate(const Name: String; BitmapPath: String);
+var
+  Entry: TTemplateEntry;
+begin
+  Entry.Key := Name;
+  Entry.BitmapHandle := LoadBitmap(BitmapPath);
+  
+  SetLength(Self.TemplateCache, Length(Self.TemplateCache) + 1);
+  Self.TemplateCache[High(Self.TemplateCache)] := Entry;
+  
+  Self.Logger.Debug(Format('Loaded template: %s', [Name]));
+end;
+
+procedure TPixelWatcher.UnloadTemplate(const Name: String);
+var
+  Idx, i: Integer;
+begin
+  Idx := Self.FindTemplateIndex(Name);
+  if Idx >= 0 then
+  begin
+    if Self.TemplateCache[Idx].BitmapHandle >= 0 then
+      FreeBitmap(Self.TemplateCache[Idx].BitmapHandle);
+    
+    for i := Idx to High(Self.TemplateCache) - 1 do
+      Self.TemplateCache[i] := Self.TemplateCache[i + 1];
+    SetLength(Self.TemplateCache, Length(Self.TemplateCache) - 1);
+    
+    Self.Logger.Debug(Format('Unloaded template: %s', [Name]));
+  end;
+end;
+
+// Monitoring control
+procedure TPixelWatcher.StartMonitoring(CheckIntervalMS: Integer = 500);
+begin
+  if Self.Monitoring then
+  begin
+    Self.Logger.Warning('PixelWatcher already monitoring');
+    Exit;
+  end;
+  
+  Self.CheckIntervalMS := CheckIntervalMS;
+  Self.Monitoring := True;
+  
+  Self.Logger.Info(Format('PixelWatcher started monitoring (interval: %d ms)', [CheckIntervalMS]));
+  Self.StateManager.SetBool('PixelWatcher_Active', True);
+end;
+
+procedure TPixelWatcher.StopMonitoring;
+begin
+  Self.Monitoring := False;
+  Self.Logger.Info('PixelWatcher stopped monitoring');
+  Self.StateManager.SetBool('PixelWatcher_Active', False);
+end;
+
+function TPixelWatcher.IsMonitoring: Boolean;
+begin
+  Result := Self.Monitoring;
+end;
+
+procedure TPixelWatcher.SetDebounceTime(MS: Integer);
+begin
+  Self.DebounceMS := MS;
+  Self.Logger.Debug(Format('Debounce time set to %d ms', [MS]));
+end;
+
+// Manual checks
+function TPixelWatcher.CheckRegion(const RegionName: String): Boolean;
+var
+  Idx, StateIdx: Integer;
+  Region: TWatchRegion;
+  CurrentColor, OldColor: Integer;
+  State: TRegionState;
+begin
+  Result := False;
+  
+  Idx := Self.FindRegionIndex(RegionName);
+  if Idx < 0 then Exit;
+  
+  Region := Self.WatchRegions[Idx];
+  if not Region.Active then Exit;
+  
+  CurrentColor := Self.GetRegionColor(Region);
+  
+  if Self.HasRegionChanged(RegionName, CurrentColor) then
+  begin
+    OldColor := 0;
+    StateIdx := Self.FindStateIndex(RegionName);
+    if StateIdx >= 0 then
+    begin
+      OldColor := Self.RegionStates[StateIdx].Color;
+      Self.RegionStates[StateIdx].Color := CurrentColor;
+    end
+    else
+    begin
+      State.Key := RegionName;
+      State.Color := CurrentColor;
+      SetLength(Self.RegionStates, Length(Self.RegionStates) + 1);
+      Self.RegionStates[High(Self.RegionStates)] := State;
+    end;
+    
+    Self.Logger.Debug(Format('Region "%s" changed: %d -> %d', [RegionName, OldColor, CurrentColor]));
+    Self.StateManager.SetInt(Format('Region_%s_Color', [RegionName]), CurrentColor);
+    
+    Result := True;
+  end;
+end;
+
+function TPixelWatcher.CheckAllRegions: TStringArray;
+var
+  i, Count: Integer;
+  TempList: TStringArray;
+begin
+  Count := 0;
+  SetLength(TempList, Length(Self.WatchRegions));
+  
+  for i := 0 to High(Self.WatchRegions) do
+  begin
+    if Self.WatchRegions[i].Active then
+    begin
+      if Self.CheckRegion(Self.WatchRegions[i].Name) then
+      begin
+        TempList[Count] := Self.WatchRegions[i].Name;
+        Inc(Count);
+      end;
+    end;
+  end;
+  
+  SetLength(Result, Count);
+  for i := 0 to Count - 1 do
+    Result[i] := TempList[i];
+end;
+
+function TPixelWatcher.WaitForPixelChange(const RegionName: String; TimeoutMS: Integer): Boolean;
+var
+  StartTime: Int64;
+  ElapsedMS: Int64;
+begin
+  Result := False;
+  StartTime := GetTimeRunning();
+  
+  Self.Logger.Info(Format('Waiting for pixel change in region "%s"', [RegionName]));
+  
+  while True do
+  begin
+    if Self.CheckRegion(RegionName) then
+    begin
+      Result := True;
+      Self.Logger.Info(Format('Pixel change detected in region "%s"', [RegionName]));
+      Exit;
+    end;
+    
+    ElapsedMS := GetTimeRunning() - StartTime;
+    if ElapsedMS >= TimeoutMS then
+    begin
+      Self.Logger.Warning(Format('Pixel change timeout for region "%s"', [RegionName]));
+      Exit;
+    end;
+    
+    Sleep(Self.CheckIntervalMS);
+  end;
+end;
+
+function TPixelWatcher.WaitForTemplate(const TemplateName: String; TimeoutMS: Integer): Boolean;
+var
+  StartTime: Int64;
+  ElapsedMS: Int64;
+  Idx: Integer;
+  X, Y: Integer;
+begin
+  Result := False;
+  
+  Idx := Self.FindTemplateIndex(TemplateName);
+  if Idx < 0 then
+  begin
+    Self.Logger.Error(Format('Template "%s" not loaded', [TemplateName]));
+    Exit;
+  end;
+  
+  StartTime := GetTimeRunning();
+  Self.Logger.Info(Format('Waiting for template "%s"', [TemplateName]));
+  
+  while True do
+  begin
+    if FindBitmap(Self.TemplateCache[Idx].BitmapHandle, X, Y) then
+    begin
+      Result := True;
+      Self.Logger.Info(Format('Template "%s" appeared', [TemplateName]));
+      Exit;
+    end;
+    
+    ElapsedMS := GetTimeRunning() - StartTime;
+    if ElapsedMS >= TimeoutMS then
+    begin
+      Self.Logger.Warning(Format('Template "%s" timeout', [TemplateName]));
+      Exit;
+    end;
+    
+    Sleep(Self.CheckIntervalMS);
+  end;
+end;
+
+// Template detection
+function TPixelWatcher.IsTemplateVisible(const TemplateName: String; Tolerance: Integer = 10): Boolean;
+var
+  Idx: Integer;
+  X, Y: Integer;
+begin
+  Result := False;
+  
+  Idx := Self.FindTemplateIndex(TemplateName);
+  if Idx < 0 then
+  begin
+    Self.Logger.Error(Format('Template "%s" not loaded', [TemplateName]));
+    Exit;
+  end;
+  
+  Result := FindBitmap(Self.TemplateCache[Idx].BitmapHandle, X, Y);
+  
+  if Result then
+    Self.Logger.Debug(Format('Template "%s" visible', [TemplateName]));
+end;
+
+// State queries
+function TPixelWatcher.GetRegionState(const RegionName: String): Integer;
+var
+  Idx: Integer;
+begin
+  Idx := Self.FindStateIndex(RegionName);
+  if Idx >= 0 then
+    Result := Self.RegionStates[Idx].Color
+  else
+    Result := 0;
+end;

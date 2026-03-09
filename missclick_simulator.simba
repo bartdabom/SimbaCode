@@ -1,0 +1,215 @@
+// missclick_simulator.simba
+
+type
+  TMissclickType = (mtNearMiss, mtFarMiss, mtDoubleClick, mtDragError, mtMenuMiss);
+
+  TMissclickSimulator = record
+    StateManager: TGameStateManager;
+    Logger: TActionLogger;
+    RandEngine: TRandomizationEngine;
+    
+    Enabled: Boolean;
+    MissclickChance: Double;
+    MissclickCount: Integer;
+  end;
+
+// Helper function for IfThen
+function IfThenInt(Condition: Boolean; TrueVal, FalseVal: Integer): Integer;
+begin
+  if Condition then
+    Result := TrueVal
+  else
+    Result := FalseVal;
+end;
+
+// Private execution methods
+procedure TMissclickSimulator.ExecuteNearMiss(TargetX, TargetY: Integer);
+var
+  MissX, MissY: Integer;
+  OffsetX, OffsetY: Integer;
+begin
+  OffsetX := Random(5, 15) * IfThenInt(Random(2) = 0, 1, -1);
+  OffsetY := Random(5, 15) * IfThenInt(Random(2) = 0, 1, -1);
+  MissX := TargetX + OffsetX;
+  MissY := TargetY + OffsetY;
+  Self.Logger.Warning(Format('MISSCLICK: Near miss at (%d, %d), target was (%d, %d)', [MissX, MissY, TargetX, TargetY]));
+  HumanClick(MissX, MissY);
+  Sleep(Self.RandEngine.HumanSleep(200, 500));
+  Self.Logger.Debug('Correcting missclick...');
+  HumanClick(TargetX, TargetY);
+  Inc(Self.MissclickCount);
+  Self.StateManager.IncrementInt('TotalMissclicks');
+end;
+
+procedure TMissclickSimulator.ExecuteFarMiss(TargetX, TargetY: Integer);
+var
+  MissX, MissY: Integer;
+begin
+  MissX := TargetX + Random(20, 50) * IfThenInt(Random(2) = 0, 1, -1);
+  MissY := TargetY + Random(20, 50) * IfThenInt(Random(2) = 0, 1, -1);
+  Self.Logger.Warning(Format('MISSCLICK: Far miss at (%d, %d), target was (%d, %d)', [MissX, MissY, TargetX, TargetY]));
+  HumanClick(MissX, MissY);
+  Sleep(Self.RandEngine.HumanSleep(300, 700));
+  Sleep(Self.RandEngine.ThinkingPause);
+  Self.Logger.Debug('Correcting far missclick...');
+  HumanClick(TargetX, TargetY);
+  Inc(Self.MissclickCount);
+  Self.StateManager.IncrementInt('TotalMissclicks');
+end;
+
+procedure TMissclickSimulator.ExecuteDoubleClick(TargetX, TargetY: Integer);
+begin
+  Self.Logger.Warning(Format('MISSCLICK: Accidental double-click at (%d, %d)', [TargetX, TargetY]));
+  HumanClick(TargetX, TargetY);
+  Sleep(Self.RandEngine.MicroPause);
+  HumanClick(TargetX, TargetY);
+  Inc(Self.MissclickCount);
+  Self.StateManager.IncrementInt('TotalMissclicks');
+end;
+
+procedure TMissclickSimulator.ExecuteDragError(TargetX, TargetY: Integer);
+var
+  DragEndX, DragEndY: Integer;
+begin
+  Self.Logger.Warning(Format('MISSCLICK: Accidental drag at (%d, %d)', [TargetX, TargetY]));
+  DragEndX := TargetX + Random(-10, 10);
+  DragEndY := TargetY + Random(-10, 10);
+  HumanDrag(TargetX, TargetY, DragEndX, DragEndY);
+  Sleep(Self.RandEngine.HumanSleep(200, 500));
+  HumanClick(TargetX, TargetY);
+  Inc(Self.MissclickCount);
+  Self.StateManager.IncrementInt('TotalMissclicks');
+end;
+
+procedure TMissclickSimulator.ExecuteMenuMiss(TargetX, TargetY: Integer);
+begin
+  Self.Logger.Warning(Format('MISSCLICK: Right-click menu miss at (%d, %d)', [TargetX, TargetY]));
+  HumanRightClick(TargetX, TargetY);
+  Sleep(Self.RandEngine.HumanSleep(150, 350));
+  HumanClick(TargetX + Random(-5, 5), TargetY + 30 + Random(-5, 5));
+  Sleep(Self.RandEngine.HumanSleep(200, 400));
+  HumanPressEscape();
+  Sleep(Self.RandEngine.HumanSleep(100, 300));
+  HumanRightClick(TargetX, TargetY);
+  Sleep(Self.RandEngine.HumanSleep(100, 250));
+  HumanClick(TargetX, TargetY + 17);
+  Inc(Self.MissclickCount);
+  Self.StateManager.IncrementInt('TotalMissclicks');
+end;
+
+// Initialization
+procedure TMissclickSimulator.Init(var StateManager: TGameStateManager;
+                                    var Logger: TActionLogger;
+                                    var RandEngine: TRandomizationEngine);
+begin
+  Self.StateManager := StateManager;
+  Self.Logger := Logger;
+  Self.RandEngine := RandEngine;
+  Self.Enabled := True;
+  Self.MissclickChance := 0.03;
+  Self.MissclickCount := 0;
+  Self.Logger.Info('MissclickSimulator initialized');
+end;
+
+// Cleanup
+procedure TMissclickSimulator.Free;
+begin
+  Self.Logger.Info(Format('MissclickSimulator destroyed - Total missclicks: %d', [Self.MissclickCount]));
+end;
+
+// Core missclick simulation
+function TMissclickSimulator.ShouldMissclick: Boolean;
+var
+  FatigueMultiplier: Double;
+  AdjustedChance: Double;
+begin
+  if not Self.Enabled then
+  begin
+    Result := False;
+    Exit;
+  end;
+  FatigueMultiplier := 1.0 + (Self.RandEngine.GetFatigueLevel * 0.5);
+  AdjustedChance := Self.MissclickChance * FatigueMultiplier;
+  Result := Self.RandEngine.ShouldDoAction(AdjustedChance);
+end;
+
+procedure TMissclickSimulator.SimulateMissclick(TargetX, TargetY: Integer; MissType: TMissclickType);
+begin
+  case MissType of
+    mtNearMiss: Self.ExecuteNearMiss(TargetX, TargetY);
+    mtFarMiss: Self.ExecuteFarMiss(TargetX, TargetY);
+    mtDoubleClick: Self.ExecuteDoubleClick(TargetX, TargetY);
+    mtDragError: Self.ExecuteDragError(TargetX, TargetY);
+    mtMenuMiss: Self.ExecuteMenuMiss(TargetX, TargetY);
+  end;
+end;
+
+procedure TMissclickSimulator.SimulateRandomMissclick(TargetX, TargetY: Integer);
+var
+  MissType: TMissclickType;
+  TypeWeights: TIntegerArray;
+  SelectedType: Integer;
+begin
+  SetLength(TypeWeights, 5);
+  TypeWeights[0] := 50;
+  TypeWeights[1] := 15;
+  TypeWeights[2] := 20;
+  TypeWeights[3] := 10;
+  TypeWeights[4] := 5;
+  SelectedType := Self.RandEngine.WeightedRandom(TypeWeights);
+  MissType := TMissclickType(SelectedType);
+  Self.SimulateMissclick(TargetX, TargetY, MissType);
+end;
+
+// Enhanced click with potential missclick
+procedure TMissclickSimulator.HumanClickWithMissclick(TargetX, TargetY: Integer);
+begin
+  if Self.ShouldMissclick then
+    Self.SimulateRandomMissclick(TargetX, TargetY)
+  else
+    HumanClick(TargetX, TargetY);
+end;
+
+procedure TMissclickSimulator.HumanRightClickWithMissclick(TargetX, TargetY: Integer);
+begin
+  if Self.ShouldMissclick then
+    Self.ExecuteMenuMiss(TargetX, TargetY)
+  else
+    HumanRightClick(TargetX, TargetY);
+end;
+
+// Configuration
+procedure TMissclickSimulator.Enable(Enabled: Boolean);
+var
+  StatusStr: String;
+begin
+  Self.Enabled := Enabled;
+  if Enabled then
+    StatusStr := 'enabled'
+  else
+    StatusStr := 'disabled';
+  Self.Logger.Info(Format('Missclick simulator %s', [StatusStr]));
+end;
+
+procedure TMissclickSimulator.SetMissclickChance(Chance: Double);
+begin
+  Self.MissclickChance := Chance;
+  Self.Logger.Debug(Format('Missclick chance set to %.3f', [Chance]));
+end;
+
+// Statistics
+function TMissclickSimulator.GetMissclickCount: Integer;
+begin
+  Result := Self.MissclickCount;
+end;
+
+function TMissclickSimulator.GetMissclickRate: Double;
+var
+  TotalClicks: Integer;
+begin
+  TotalClicks := Self.StateManager.GetInt('TotalClicks', 0);
+  if TotalClicks > 0 then
+    Result := (Self.MissclickCount / TotalClicks) * 100.0
+  else
+    Result := 0.0;
+end;

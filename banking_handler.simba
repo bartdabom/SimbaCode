@@ -1,0 +1,287 @@
+// banking_handler.simba
+
+type
+  TBankingHandler = record
+    VisionDetector: TVisionDetector;
+    StateManager: TGameStateManager;
+    Logger: TActionLogger;
+    RandEngine: TRandomizationEngine;
+    
+    // Bank templates (bitmap handles in Simba)
+    TemplateDepositAll: Integer;
+    TemplateDeposit1: Integer;
+    TemplateDeposit5: Integer;
+    TemplateDeposit10: Integer;
+    TemplateDepositX: Integer;
+    TemplateDepositAllItems: Integer;
+    TemplateDepositWornItems: Integer;
+    
+    TemplateWithdrawAll: Integer;
+    TemplateWithdraw1: Integer;
+    TemplateWithdraw5: Integer;
+    TemplateWithdraw10: Integer;
+    TemplateWithdrawX: Integer;
+    TemplateXButton: Integer;
+    
+    LastXValue: Integer;
+  end;
+
+// Internal helper functions
+function TBankingHandler.FindItemInBank(ItemTemplate: Integer; BankRegion: TBox): TPoint;
+var
+  X, Y: Integer;
+begin
+  Result.X := -1;
+  Result.Y := -1;
+  
+  if FindBitmap(ItemTemplate, X, Y, BankRegion.X1, BankRegion.Y1, BankRegion.X2, BankRegion.Y2) then
+  begin
+    Result.X := X + (GetBitmapWidth(ItemTemplate) div 2);
+    Result.Y := Y + (GetBitmapHeight(ItemTemplate) div 2);
+    Self.Logger.Debug(Format('Found item in bank at (%d, %d)', [Result.X, Result.Y]));
+  end
+  else
+  begin
+    Self.Logger.Warning('Item not found in bank');
+  end;
+end;
+
+procedure TBankingHandler.RightClickItemAt(Pos: TPoint);
+begin
+  HumanRightClick(Pos.X, Pos.Y);
+  Sleep(Self.RandEngine.HumanSleep(100, 200));
+end;
+
+function TBankingHandler.ClickTemplateInRegion(Template: Integer; Region: TBox): Boolean;
+var
+  X, Y: Integer;
+  ClickPos: TPoint;
+begin
+  Result := False;
+  
+  if FindBitmap(Template, X, Y, Region.X1, Region.Y1, Region.X2, Region.Y2) then
+  begin
+    ClickPos.X := X + (GetBitmapWidth(Template) div 2);
+    ClickPos.Y := Y + (GetBitmapHeight(Template) div 2);
+    HumanClick(ClickPos.X, ClickPos.Y);
+    Sleep(Self.RandEngine.HumanSleep(50, 150));
+    Result := True;
+  end
+  else
+  begin
+    Self.Logger.Warning('Template not found in region');
+  end;
+end;
+
+procedure TBankingHandler.HandleXAmount(XValue: Integer; ItemPos: TPoint; IsDeposit: Boolean);
+begin
+  if Self.LastXValue = XValue then
+  begin
+    HumanClick(ItemPos.X, ItemPos.Y - GetBitmapHeight(Self.TemplateXButton));
+    Sleep(Self.RandEngine.HumanSleep(80, 150));
+  end
+  else
+  begin
+    HumanTypeTextFast(IntToStr(XValue));
+    HumanPressEnter();
+    Sleep(Self.RandEngine.HumanSleep(80, 150));
+    Self.LastXValue := XValue;
+  end;
+end;
+
+// Initialization
+procedure TBankingHandler.Init(var VisionDetector: TVisionDetector;
+                                var StateManager: TGameStateManager;
+                                var Logger: TActionLogger;
+                                var RandEngine: TRandomizationEngine);
+begin
+  Self.VisionDetector := VisionDetector;
+  Self.StateManager := StateManager;
+  Self.Logger := Logger;
+  Self.RandEngine := RandEngine;
+  Self.LastXValue := -1;
+  
+  // Initialize bitmap handles to -1
+  Self.TemplateDepositAll := -1;
+  Self.TemplateDeposit1 := -1;
+  Self.TemplateDeposit5 := -1;
+  Self.TemplateDeposit10 := -1;
+  Self.TemplateDepositX := -1;
+  Self.TemplateDepositAllItems := -1;
+  Self.TemplateDepositWornItems := -1;
+  Self.TemplateWithdrawAll := -1;
+  Self.TemplateWithdraw1 := -1;
+  Self.TemplateWithdraw5 := -1;
+  Self.TemplateWithdraw10 := -1;
+  Self.TemplateWithdrawX := -1;
+  Self.TemplateXButton := -1;
+  
+  Self.Logger.Info('BankingHandler initialized');
+end;
+
+// Cleanup
+procedure TBankingHandler.Free;
+begin
+  if Self.TemplateDepositAll >= 0 then FreeBitmap(Self.TemplateDepositAll);
+  if Self.TemplateDeposit1 >= 0 then FreeBitmap(Self.TemplateDeposit1);
+  if Self.TemplateDeposit5 >= 0 then FreeBitmap(Self.TemplateDeposit5);
+  if Self.TemplateDeposit10 >= 0 then FreeBitmap(Self.TemplateDeposit10);
+  if Self.TemplateDepositX >= 0 then FreeBitmap(Self.TemplateDepositX);
+  if Self.TemplateDepositAllItems >= 0 then FreeBitmap(Self.TemplateDepositAllItems);
+  if Self.TemplateDepositWornItems >= 0 then FreeBitmap(Self.TemplateDepositWornItems);
+  if Self.TemplateWithdrawAll >= 0 then FreeBitmap(Self.TemplateWithdrawAll);
+  if Self.TemplateWithdraw1 >= 0 then FreeBitmap(Self.TemplateWithdraw1);
+  if Self.TemplateWithdraw5 >= 0 then FreeBitmap(Self.TemplateWithdraw5);
+  if Self.TemplateWithdraw10 >= 0 then FreeBitmap(Self.TemplateWithdraw10);
+  if Self.TemplateWithdrawX >= 0 then FreeBitmap(Self.TemplateWithdrawX);
+  if Self.TemplateXButton >= 0 then FreeBitmap(Self.TemplateXButton);
+  Self.Logger.Info('BankingHandler destroyed');
+end;
+
+// Load templates
+procedure TBankingHandler.LoadTemplates(const TemplatePath: String);
+begin
+  Self.Logger.Info(Format('Loading banking templates from: %s', [TemplatePath]));
+  Self.TemplateDepositAll := LoadBitmap(TemplatePath + '/deposit_all.png');
+  Self.TemplateDeposit1 := LoadBitmap(TemplatePath + '/deposit_1.png');
+  Self.TemplateDeposit5 := LoadBitmap(TemplatePath + '/deposit_5.png');
+  Self.TemplateDeposit10 := LoadBitmap(TemplatePath + '/deposit_10.png');
+  Self.TemplateDepositX := LoadBitmap(TemplatePath + '/deposit_x.png');
+  Self.TemplateDepositAllItems := LoadBitmap(TemplatePath + '/deposit_all_items.png');
+  Self.TemplateDepositWornItems := LoadBitmap(TemplatePath + '/deposit_worn_items.png');
+  Self.TemplateWithdrawAll := LoadBitmap(TemplatePath + '/withdraw_all.png');
+  Self.TemplateWithdraw1 := LoadBitmap(TemplatePath + '/withdraw_1.png');
+  Self.TemplateWithdraw5 := LoadBitmap(TemplatePath + '/withdraw_5.png');
+  Self.TemplateWithdraw10 := LoadBitmap(TemplatePath + '/withdraw_10.png');
+  Self.TemplateWithdrawX := LoadBitmap(TemplatePath + '/withdraw_x.png');
+  Self.TemplateXButton := LoadBitmap(TemplatePath + '/x_button.png');
+  Self.Logger.Info('Banking templates loaded');
+end;
+
+// Deposit functions
+procedure TBankingHandler.DepositAll(ItemTemplate: Integer; BankRegion: TBox);
+var Pos: TPoint;
+begin
+  Self.Logger.Info('Depositing all items...');
+  Pos := Self.FindItemInBank(ItemTemplate, BankRegion);
+  if Pos.X < 0 then Exit;
+  Self.RightClickItemAt(Pos);
+  Self.ClickTemplateInRegion(Self.TemplateDepositAll, BankRegion);
+  Self.StateManager.IncrementInt('BankDeposits');
+end;
+
+procedure TBankingHandler.Deposit1(ItemTemplate: Integer; BankRegion: TBox);
+var Pos: TPoint;
+begin
+  Self.Logger.Debug('Depositing 1 item...');
+  Pos := Self.FindItemInBank(ItemTemplate, BankRegion);
+  if Pos.X < 0 then Exit;
+  Self.RightClickItemAt(Pos);
+  Self.ClickTemplateInRegion(Self.TemplateDeposit1, BankRegion);
+  Self.StateManager.IncrementInt('BankDeposits');
+end;
+
+procedure TBankingHandler.Deposit5(ItemTemplate: Integer; BankRegion: TBox);
+var Pos: TPoint;
+begin
+  Self.Logger.Debug('Depositing 5 items...');
+  Pos := Self.FindItemInBank(ItemTemplate, BankRegion);
+  if Pos.X < 0 then Exit;
+  Self.RightClickItemAt(Pos);
+  Self.ClickTemplateInRegion(Self.TemplateDeposit5, BankRegion);
+  Self.StateManager.IncrementInt('BankDeposits');
+end;
+
+procedure TBankingHandler.Deposit10(ItemTemplate: Integer; BankRegion: TBox);
+var Pos: TPoint;
+begin
+  Self.Logger.Debug('Depositing 10 items...');
+  Pos := Self.FindItemInBank(ItemTemplate, BankRegion);
+  if Pos.X < 0 then Exit;
+  Self.RightClickItemAt(Pos);
+  Self.ClickTemplateInRegion(Self.TemplateDeposit10, BankRegion);
+  Self.StateManager.IncrementInt('BankDeposits');
+end;
+
+procedure TBankingHandler.DepositX(ItemTemplate: Integer; BankRegion: TBox; XValue: Integer);
+var Pos: TPoint;
+begin
+  Self.Logger.Info(Format('Depositing %d items...', [XValue]));
+  Pos := Self.FindItemInBank(ItemTemplate, BankRegion);
+  if Pos.X < 0 then Exit;
+  Self.RightClickItemAt(Pos);
+  Self.ClickTemplateInRegion(Self.TemplateDepositX, BankRegion);
+  Self.HandleXAmount(XValue, Pos, True);
+  Self.StateManager.IncrementInt('BankDeposits');
+end;
+
+procedure TBankingHandler.DepositAllItems(BankRegion: TBox);
+begin
+  Self.Logger.Info('Depositing all inventory items...');
+  Self.ClickTemplateInRegion(Self.TemplateDepositAllItems, BankRegion);
+  Self.StateManager.IncrementInt('BankDeposits');
+end;
+
+procedure TBankingHandler.DepositWornItems(BankRegion: TBox);
+begin
+  Self.Logger.Info('Depositing worn items...');
+  Self.ClickTemplateInRegion(Self.TemplateDepositWornItems, BankRegion);
+  Self.StateManager.IncrementInt('BankDeposits');
+end;
+
+// Withdraw functions
+procedure TBankingHandler.WithdrawAll(ItemTemplate: Integer; BankRegion: TBox);
+var Pos: TPoint;
+begin
+  Self.Logger.Info('Withdrawing all items...');
+  Pos := Self.FindItemInBank(ItemTemplate, BankRegion);
+  if Pos.X < 0 then Exit;
+  Self.RightClickItemAt(Pos);
+  Self.ClickTemplateInRegion(Self.TemplateWithdrawAll, BankRegion);
+  Self.StateManager.IncrementInt('BankWithdrawals');
+end;
+
+procedure TBankingHandler.Withdraw1(ItemTemplate: Integer; BankRegion: TBox);
+var Pos: TPoint;
+begin
+  Self.Logger.Debug('Withdrawing 1 item...');
+  Pos := Self.FindItemInBank(ItemTemplate, BankRegion);
+  if Pos.X < 0 then Exit;
+  Self.RightClickItemAt(Pos);
+  Self.ClickTemplateInRegion(Self.TemplateWithdraw1, BankRegion);
+  Self.StateManager.IncrementInt('BankWithdrawals');
+end;
+
+procedure TBankingHandler.Withdraw5(ItemTemplate: Integer; BankRegion: TBox);
+var Pos: TPoint;
+begin
+  Self.Logger.Debug('Withdrawing 5 items...');
+  Pos := Self.FindItemInBank(ItemTemplate, BankRegion);
+  if Pos.X < 0 then Exit;
+  Self.RightClickItemAt(Pos);
+  Self.ClickTemplateInRegion(Self.TemplateWithdraw5, BankRegion);
+  Self.StateManager.IncrementInt('BankWithdrawals');
+end;
+
+procedure TBankingHandler.Withdraw10(ItemTemplate: Integer; BankRegion: TBox);
+var Pos: TPoint;
+begin
+  Self.Logger.Debug('Withdrawing 10 items...');
+  Pos := Self.FindItemInBank(ItemTemplate, BankRegion);
+  if Pos.X < 0 then Exit;
+  Self.RightClickItemAt(Pos);
+  Self.ClickTemplateInRegion(Self.TemplateWithdraw10, BankRegion);
+  Self.StateManager.IncrementInt('BankWithdrawals');
+end;
+
+procedure TBankingHandler.WithdrawX(ItemTemplate: Integer; BankRegion: TBox; XValue: Integer);
+var Pos: TPoint;
+begin
+  Self.Logger.Info(Format('Withdrawing %d items...', [XValue]));
+  Pos := Self.FindItemInBank(ItemTemplate, BankRegion);
+  if Pos.X < 0 then Exit;
+  Self.RightClickItemAt(Pos);
+  Self.ClickTemplateInRegion(Self.TemplateWithdrawX, BankRegion);
+  Self.HandleXAmount(XValue, Pos, False);
+  Self.StateManager.IncrementInt('BankWithdrawals');
+end;

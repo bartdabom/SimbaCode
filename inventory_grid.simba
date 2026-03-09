@@ -1,0 +1,60 @@
+// inventory_grid.simba
+
+const
+  SLOT_WIDTH  = 35;
+  SLOT_HEIGHT = 30;
+  SLOT_SPACING = 5;
+
+  INVENTORY_COLS = 4;
+  INVENTORY_ROWS = 7;
+
+var
+  INVENTORY_SLOTS: array[1..28] of TBox;
+
+procedure InitializeInventorySlots;
+var
+  row,col,slot: Integer;
+begin
+
+  slot := 1;
+
+  for row := 0 to INVENTORY_ROWS-1 do
+  begin
+    for col := 0 to INVENTORY_COLS-1 do
+    begin
+
+      INVENTORY_SLOTS[slot].X1 :=
+        INVENTORY_GRID.X1 +
+        col * (SLOT_WIDTH + SLOT_SPACING);
+
+      INVENTORY_SLOTS[slot].Y1 :=
+        INVENTORY_GRID.Y1 +
+        row * (SLOT_HEIGHT + SLOT_SPACING);
+
+      INVENTORY_SLOTS[slot].X2 :=
+        INVENTORY_SLOTS[slot].X1 + SLOT_WIDTH;
+
+      INVENTORY_SLOTS[slot].Y2 :=
+        INVENTORY_SLOTS[slot].Y1 + SLOT_HEIGHT;
+
+      Inc(slot);
+
+    end;
+  end;
+
+end;
+
+function GetInventorySlotBox(slot: Integer): TBox;
+begin
+  Result := INVENTORY_SLOTS[slot];
+end;
+
+function GetInventorySlotPoint(slot: Integer): TPoint;
+var
+  B: TBox;
+begin
+  B := INVENTORY_SLOTS[slot];
+
+  Result.X := (B.X1 + B.X2) div 2;
+  Result.Y := (B.Y1 + B.Y2) div 2;
+end;

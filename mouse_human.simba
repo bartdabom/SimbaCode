@@ -1,0 +1,131 @@
+// mouse_human.simba
+
+var
+  RegionX, RegionY, RegionWidth, RegionHeight: Integer;
+
+procedure SetRegion(X, Y, Width, Height: Integer);
+begin
+  RegionX := X;
+  RegionY := Y;
+  RegionWidth := Width;
+  RegionHeight := Height;
+end;
+
+// Clamp function to keep mouse inside region
+function ClampToRegion(X, Y: Integer): TPoint;
+begin
+  Result.X := Max(RegionX, Min(X, RegionX + RegionWidth - 1));
+  Result.Y := Max(RegionY, Min(Y, RegionY + RegionHeight - 1));
+end;
+
+procedure MoveMouseHuman(TargetX, TargetY: Integer);
+var
+  StartX, StartY, Ctrl1X, Ctrl1Y, Ctrl2X, Ctrl2Y, Steps, i, X, Y: Integer;
+  t, easedT: Double;
+  pt: TPoint;
+begin
+  // Clamp target to region
+  pt := ClampToRegion(TargetX, TargetY);
+  TargetX := pt.X;
+  TargetY := pt.Y;
+
+  GetMousePos(StartX, StartY);
+
+  Steps := Random(35, 80);
+
+  // Bezier curve control points
+  Ctrl1X := StartX + Random(-120, 120);
+  Ctrl1Y := StartY + Random(-120, 120);
+
+  Ctrl2X := TargetX + Random(-120, 120);
+  Ctrl2Y := TargetY + Random(-120, 120);
+
+  for i := 0 to Steps do
+  begin
+    t := i / Steps;
+    easedT := t * t * (3 - 2 * t); // Smoothstep easing
+
+    // Cubic Bezier curve
+    X := Round(
+      Power(1 - easedT, 3) * StartX +
+      3 * Power(1 - easedT, 2) * easedT * Ctrl1X +
+      3 * (1 - easedT) * Power(easedT, 2) * Ctrl2X +
+      Power(easedT, 3) * TargetX
+    );
+
+    Y := Round(
+      Power(1 - easedT, 3) * StartY +
+      3 * Power(1 - easedT, 2) * easedT * Ctrl1Y +
+      3 * (1 - easedT) * Power(easedT, 2) * Ctrl2Y +
+      Power(easedT, 3) * TargetY
+    );
+
+    // Micro jitter for human-like movement
+    X := X + Random(-1, 1);
+    Y := Y + Random(-1, 1);
+
+    // Clamp to region
+    pt := ClampToRegion(X, Y);
+    MoveMouse(pt.X, pt.Y);
+
+    Sleep(Random(4, 9));
+  end;
+end;
+
+procedure HumanClick(X, Y: Integer);
+var
+  pt: TPoint;
+begin
+  pt := ClampToRegion(X, Y);
+  MoveMouseHuman(pt.X, pt.Y);
+
+  Sleep(Random(51, 151));
+  HoldMouse(pt.X, pt.Y, MOUSE_LEFT);
+  Sleep(Random(33, 99));
+  ReleaseMouse(pt.X, pt.Y, MOUSE_LEFT);
+  Sleep(Random(43, 158));
+end;
+
+procedure HumanRightClick(X, Y: Integer);
+var
+  pt: TPoint;
+begin
+  pt := ClampToRegion(X, Y);
+  MoveMouseHuman(pt.X, pt.Y);
+
+  Sleep(Random(60, 140));
+  HoldMouse(pt.X, pt.Y, MOUSE_RIGHT);
+  Sleep(Random(40, 90));
+  ReleaseMouse(pt.X, pt.Y, MOUSE_RIGHT);
+  Sleep(Random(50, 150));
+end;
+
+procedure MoveMouseHumanOvershoot(X, Y: Integer);
+var
+  pt: TPoint;
+begin
+  pt := ClampToRegion(X, Y);
+  
+  // 20% chance to overshoot
+  if Random(0, 100) < 20 then
+    MoveMouseHuman(pt.X + Random(-15, 15), pt.Y + Random(-15, 15));
+  
+  MoveMouseHuman(pt.X, pt.Y);
+end;
+
+procedure HumanDrag(x1, y1, x2, y2: Integer);
+var
+  pt1, pt2: TPoint;
+begin
+  pt1 := ClampToRegion(x1, y1);
+  pt2 := ClampToRegion(x2, y2);
+  
+  MoveMouseHuman(pt1.X, pt1.Y);
+  Sleep(Random(40, 100));
+  
+  HoldMouse(pt1.X, pt1.Y, MOUSE_LEFT);
+  MoveMouseHuman(pt2.X, pt2.Y);
+  Sleep(Random(30, 80));
+  
+  ReleaseMouse(pt2.X, pt2.Y, MOUSE_LEFT);
+end;

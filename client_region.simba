@@ -1,0 +1,84 @@
+// client_region.simba
+
+type
+  TClientPosition = record
+    X: Integer;
+    Y: Integer;
+  end;
+
+const
+  CLIENT_WIDTH  = 770;
+  CLIENT_HEIGHT = 600;
+
+  BANK_WIDTH = 520;
+
+  { Client Layout }
+
+  CLIENT_POSITIONS: array[1..4] of TClientPosition =
+  (
+    (X:0;    Y:0),
+    (X:1150; Y:0),
+    (X:0;    Y:620),
+    (X:1150; Y:620)
+  );
+
+  { Inventory Grid (measured from client) }
+
+  INVENTORY_GRID_X = 570;
+  INVENTORY_GRID_Y = 240;
+  INVENTORY_GRID_W = 155;
+  INVENTORY_GRID_H = 245;
+
+var
+  CLIENT_REGION: TBox;
+  BANK_REGION: TBox;
+  INVENTORY_REGION: TBox;
+  INVENTORY_GRID: TBox;
+
+procedure SetupClientRegion(ClientIndex: Integer);
+var
+  P: TClientPosition;
+begin
+
+  if ClientIndex < 1 then ClientIndex := 1;
+  if ClientIndex > 4 then ClientIndex := 4;
+
+  P := CLIENT_POSITIONS[ClientIndex];
+
+  { Client Region }
+
+  CLIENT_REGION.X1 := P.X;
+  CLIENT_REGION.Y1 := P.Y;
+  CLIENT_REGION.X2 := P.X + CLIENT_WIDTH;
+  CLIENT_REGION.Y2 := P.Y + CLIENT_HEIGHT;
+
+  // Set region for mouse movement (from mouse_human.simba)
+  SetRegion(
+    CLIENT_REGION.X1,
+    CLIENT_REGION.Y1,
+    CLIENT_WIDTH,
+    CLIENT_HEIGHT
+  );
+
+  { Bank region }
+
+  BANK_REGION.X1 := CLIENT_REGION.X1;
+  BANK_REGION.Y1 := CLIENT_REGION.Y1;
+  BANK_REGION.X2 := CLIENT_REGION.X1 + BANK_WIDTH;
+  BANK_REGION.Y2 := CLIENT_REGION.Y2;
+
+  { Inventory region (right side of bank) }
+
+  INVENTORY_REGION.X1 := BANK_REGION.X2;
+  INVENTORY_REGION.Y1 := CLIENT_REGION.Y1;
+  INVENTORY_REGION.X2 := CLIENT_REGION.X2;
+  INVENTORY_REGION.Y2 := CLIENT_REGION.Y2;
+
+  { Exact inventory grid }
+
+  INVENTORY_GRID.X1 := CLIENT_REGION.X1 + INVENTORY_GRID_X;
+  INVENTORY_GRID.Y1 := CLIENT_REGION.Y1 + INVENTORY_GRID_Y;
+  INVENTORY_GRID.X2 := INVENTORY_GRID.X1 + INVENTORY_GRID_W;
+  INVENTORY_GRID.Y2 := INVENTORY_GRID.Y1 + INVENTORY_GRID_H;
+
+end;

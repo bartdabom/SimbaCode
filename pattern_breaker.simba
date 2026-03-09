@@ -1,0 +1,433 @@
+// pattern_breaker.simba
+
+type
+  TActionPattern = record
+    ActionName: String;
+    Timestamp: Int64;
+    Duration: Integer;
+    SequenceID: Integer;
+  end;
+
+  TPatternBreaker = record
+    StateManager: TGameStateManager;
+    Logger: TActionLogger;
+    RandEngine: TRandomizationEngine;
+    
+    ActionHistory: array of TActionPattern;
+    MaxHistorySize: Integer;
+    CurrentSequenceID: Integer;
+    
+    PatternDetectionThreshold: Integer;
+    BreakPatternChance: Double;
+  end;
+
+// Private helpers
+function TPatternBreaker.DetectRepetitivePattern(const ActionName: String): Boolean;
+var
+  i, ConsecutiveCount, RecentCount: Integer;
+  LastAction: String;
+  MaxCheck: Integer;
+begin
+  Result := False;
+  ConsecutiveCount := 0;
+  RecentCount := 0;
+  LastAction := '';
+  
+  if Length(Self.ActionHistory) - 20 > 0 then
+    MaxCheck := Length(Self.ActionHistory) - 20
+  else
+    MaxCheck := 0;
+  
+  for i := High(Self.ActionHistory) downto MaxCheck do
+  begin
+    if Self.ActionHistory[i].ActionName = ActionName then
+    begin
+      Inc(RecentCount);
+      
+      if LastAction = ActionName then
+        Inc(ConsecutiveCount)
+      else
+        ConsecutiveCount := 1;
+      
+      LastAction := Self.ActionHistory[i].ActionName;
+    end;
+  end;
+  
+  Result := (ConsecutiveCount >= Self.PatternDetectionThreshold) or
+            (RecentCount >= Self.PatternDetectionThreshold * 2);
+  
+  if Result then
+    Self.Logger.Debug(Format('Repetitive pattern detected for "%s" (consecutive: %d, recent: %d)',
+      [ActionName, ConsecutiveCount, RecentCount]));
+end;
+
+function TPatternBreaker.GetActionFrequency(const ActionName: String; WithinMS: Integer): Integer;
+var
+  i: Integer;
+  CutoffTime: Int64;
+begin
+  Result := 0;
+  CutoffTime := GetTimeRunning() - WithinMS;
+  
+  for i := High(Self.ActionHistory) downto 0 do
+  begin
+    if Self.ActionHistory[i].Timestamp < CutoffTime then
+      Break;
+    
+    if Self.ActionHistory[i].ActionName = ActionName then
+      Inc(Result);
+  end;
+end;
+
+procedure TPatternBreaker.InsertRandomAction(const CurrentAction: String);
+var
+  RandomActions: TStringArray;
+  SelectedAction: String;
+begin
+  SetLength(RandomActions, 6);
+  RandomActions[0] := 'CheckSkills';
+  RandomActions[1] := 'MoveCamera';
+  RandomActions[2] := 'CheckInventory';
+  RandomActions[3] := 'HoverMouse';
+  RandomActions[4] := 'CheckMinimap';
+  RandomActions[5] := 'IdlePause';
+  
+  SelectedAction := Self.RandEngine.RandomChoice(RandomActions);
+  
+  Self.Logger.Info(Format('Breaking pattern: inserting "%s" before "%s"', [SelectedAction, CurrentAction]));
+  
+  case SelectedAction of
+    'CheckSkills':
+      begin
+        HumanPressKey(VK_F1);
+        Sleep(Self.RandEngine.HumanSleep(500, 1500));
+        HumanPressKey(VK_ESCAPE);
+      end;
+    
+    'MoveCamera':
+      begin
+        if Self.RandEngine.ShouldDoAction(0.5) then
+        begin
+          KeyDown(VK_LEFT);
+          Sleep(Self.RandEngine.HumanSleep(200, 600));
+          KeyUp(VK_LEFT);
+        end
+        else
+        begin
+          KeyDown(VK_RIGHT);
+          Sleep(Self.RandEngine.HumanSleep(200, 600));
+          KeyUp(VK_RIGHT);
+        end;
+      end;
+    
+    'CheckInventory':
+      begin
+        HumanPressKey(VK_ESCAPE);
+        Sleep(Self.RandEngine.HumanSleep(300, 800));
+      end;
+    
+    'HoverMouse':
+      begin
+        MoveMouseHuman(Random(100, 700), Random(100, 500));
+        Sleep(Self.RandEngine.HumanSleep(400, 1000));
+      end;
+    
+    'CheckMinimap':
+      begin
+        MoveMouseHuman(700 + Random(-30, 30), 100 + Random(-30, 30));
+        Sleep(Self.RandEngine.HumanSleep(500, 1200));
+      end;
+    
+    'IdlePause':
+      begin
+        Sleep(Self.RandEngine.HumanSleep(800, 2000));
+      end;
+  end;
+  
+  Sleep(Self.RandEngine.HumanSleep(200, 600));
+end;
+
+// Initialization
+procedure TPatternBreaker.Init(var StateManager: TGameStateManager;
+                                var Logger: TActionLogger;
+                                var RandEngine: TRandomizationEngine);
+begin
+  Self.StateManager := StateManager;
+  Self.Logger := Logger;
+  Self.RandEngine := RandEngine;
+  
+  SetLength(Self.ActionHistory, 0);
+  Self.MaxHistorySize := 100;
+  Self.CurrentSequenceID := 0;
+  
+  Self.PatternDetectionThreshold := 5;
+  Self.BreakPatternChance := 0.15;
+  
+  Self.Logger.Info('PatternBreaker initialized');
+end;
+
+// Cleanup
+procedure TPatternBreaker.Free;
+begin
+  SetLength(Self.ActionHistory, 0);
+  Self.Logger.Info('PatternBreaker destroyed');
+end;
+
+// Core pattern breaking
+procedure TPatternBreaker.RecordAction(const ActionName: String; Duration: Integer = 0);
+var
+  Pattern: TActionPattern;
+begin
+  Pattern.ActionName := ActionName;
+  Pattern.Timestamp := GetTimeRunning();
+  Pattern.Duration := Duration;
+  Pattern.SequenceID := Self.CurrentSequenceID;
+  
+  SetLength(Self.ActionHistory, Length(Self.ActionHistory) + 1);
+  Self.ActionHistory[High(Self.ActionHistory)] := Pattern;
+  
+  while Length(Self.ActionHistory) > Self.MaxHistorySize do
+  begin
+    // Shift array left to remove oldest
+    var i: Integer;
+    for i := 0 to High(Self.ActionHistory) - 1 do
+      Self.ActionHistory[i] := Self.ActionHistory[i + 1];
+    SetLength(Self.ActionHistory, Length(Self.ActionHistory) - 1);
+  end;
+  
+  Inc(Self.CurrentSequenceID);
+end;
+
+function TPatternBreaker.ShouldBreakPattern(const ActionName: String): Boolean;
+begin
+  Result := False;
+  
+  if Self.DetectRepetitivePattern(ActionName) then
+    Result := Self.RandEngine.ShouldDoAction(Self.BreakPatternChance);
+  
+  if Result then
+    Self.Logger.Info(Format('Breaking pattern for action: %s', [ActionName]));
+end;
+
+procedure TPatternBreaker.BreakPattern(const CurrentAction: String);
+begin
+  Self.InsertRandomAction(CurrentAction);
+  Self.StateManager.IncrementInt('PatternBreaks');
+end;
+
+// Randomization strategies
+procedure TPatternBreaker.RandomizeActionOrder(var Actions: TStringArray);
+var
+  i, j: Integer;
+  Temp: String;
+begin
+  for i := High(Actions) downto 1 do
+  begin
+    j := Random(0, i + 1);
+    Temp := Actions[i];
+    Actions[i] := Actions[j];
+    Actions[j] := Temp;
+  end;
+  
+  Self.Logger.Debug('Randomized action order');
+end;
+
+function TPatternBreaker.GetRandomizedDelay(BaseDelayMS: Integer): Integer;
+begin
+  Result := Self.RandEngine.RandomDeviation(BaseDelayMS, 0.2);
+end;
+
+procedure TPatternBreaker.InsertIdlePause;
+var
+  PauseDuration: Integer;
+begin
+  PauseDuration := Self.RandEngine.HumanSleep(500, 2000);
+  Self.Logger.Debug(Format('Inserting idle pause: %d ms', [PauseDuration]));
+  Sleep(PauseDuration);
+end;
+
+procedure TPatternBreaker.ShuffleInventoryInteraction;
+begin
+  Self.Logger.Debug('Shuffling inventory interaction pattern');
+  HumanPressKey(VK_ESCAPE);
+  Sleep(Self.RandEngine.HumanSleep(200, 500));
+  MoveMouseHuman(600 + Random(-20, 20), 300 + Random(-20, 20));
+  Sleep(Self.RandEngine.HumanSleep(300, 700));
+end;
+
+// Detection avoidance
+function TPatternBreaker.IsActionTooFrequent(const ActionName: String; MinIntervalMS: Integer): Boolean;
+var
+  Frequency: Integer;
+begin
+  Frequency := Self.GetActionFrequency(ActionName, MinIntervalMS);
+  Result := Frequency > 0;
+  
+  if Result then
+    Self.Logger.Debug(Format('Action "%s" too frequent: %d times in %d ms',
+      [ActionName, Frequency, MinIntervalMS]));
+end;
+
+procedure TPatternBreaker.EnforceMinimumInterval(const ActionName: String; MinIntervalMS: Integer);
+var
+  i: Integer;
+  LastActionTime: Int64;
+  TimeSinceLast: Int64;
+  WaitTime: Integer;
+begin
+  LastActionTime := 0;
+  
+  for i := High(Self.ActionHistory) downto 0 do
+  begin
+    if Self.ActionHistory[i].ActionName = ActionName then
+    begin
+      LastActionTime := Self.ActionHistory[i].Timestamp;
+      Break;
+    end;
+  end;
+  
+  if LastActionTime > 0 then
+  begin
+    TimeSinceLast := GetTimeRunning() - LastActionTime;
+    
+    if TimeSinceLast < MinIntervalMS then
+    begin
+      WaitTime := MinIntervalMS - TimeSinceLast;
+      Self.Logger.Debug(Format('Enforcing minimum interval for "%s": waiting %d ms',
+        [ActionName, WaitTime]));
+      Sleep(WaitTime);
+    end;
+  end;
+end;
+
+// Configuration
+procedure TPatternBreaker.SetPatternDetectionThreshold(Threshold: Integer);
+begin
+  Self.PatternDetectionThreshold := Threshold;
+  Self.Logger.Debug(Format('Pattern detection threshold set to %d', [Threshold]));
+end;
+
+procedure TPatternBreaker.SetBreakPatternChance(Chance: Double);
+begin
+  Self.BreakPatternChance := Chance;
+  Self.Logger.Debug(Format('Break pattern chance set to %.2f', [Chance]));
+end;
+
+// Statistics
+function TPatternBreaker.GetActionCount(const ActionName: String): Integer;
+var
+  i: Integer;
+begin
+  Result := 0;
+  for i := 0 to High(Self.ActionHistory) do
+    if Self.ActionHistory[i].ActionName = ActionName then
+      Inc(Result);
+end;
+
+function TPatternBreaker.GetAverageTimeBetweenActions(const ActionName: String): Integer;
+var
+  i, Count: Integer;
+  LastTime: Int64;
+  TotalInterval: Int64;
+begin
+  Result := 0;
+  Count := 0;
+  LastTime := 0;
+  TotalInterval := 0;
+  
+  for i := 0 to High(Self.ActionHistory) do
+  begin
+    if Self.ActionHistory[i].ActionName = ActionName then
+    begin
+      if LastTime > 0 then
+      begin
+        TotalInterval := TotalInterval + (Self.ActionHistory[i].Timestamp - LastTime);
+        Inc(Count);
+      end;
+      LastTime := Self.ActionHistory[i].Timestamp;
+    end;
+  end;
+  
+  if Count > 0 then
+    Result := TotalInterval div Count;
+end;
+
+procedure TPatternBreaker.SavePatternReport(const FileName: String);
+var
+  Report: TStringArray;
+  i: Integer;
+  UniqueActions: TStringArray;
+  ActionName: String;
+  Found: Boolean;
+  j: Integer;
+  FileHandle: Integer;
+  AllContent: String;
+begin
+  SetLength(Report, 0);
+  SetLength(UniqueActions, 0);
+  
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := '=== Pattern Analysis Report ===';
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := Format('Total Actions Recorded: %d', [Length(Self.ActionHistory)]);
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := '';
+  
+  // Get unique actions
+  for i := 0 to High(Self.ActionHistory) do
+  begin
+    ActionName := Self.ActionHistory[i].ActionName;
+    Found := False;
+    for j := 0 to High(UniqueActions) do
+      if UniqueActions[j] = ActionName then
+      begin
+        Found := True;
+        Break;
+      end;
+    
+    if not Found then
+    begin
+      SetLength(UniqueActions, Length(UniqueActions) + 1);
+      UniqueActions[High(UniqueActions)] := ActionName;
+    end;
+  end;
+  
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := 'Action Statistics:';
+  
+  for i := 0 to High(UniqueActions) do
+  begin
+    SetLength(Report, Length(Report) + 1);
+    Report[High(Report)] := Format('  %s: Count=%d, AvgInterval=%d ms',
+      [UniqueActions[i],
+       Self.GetActionCount(UniqueActions[i]),
+       Self.GetAverageTimeBetweenActions(UniqueActions[i])]);
+  end;
+  
+  AllContent := '';
+  for i := 0 to High(Report) do
+  begin
+    if i > 0 then
+      AllContent := AllContent + #13#10;
+    AllContent := AllContent + Report[i];
+  end;
+  
+  try
+    FileHandle := RewriteFile(FileName, False);
+    WriteFileString(FileHandle, AllContent);
+    CloseFile(FileHandle);
+    Self.Logger.Info(Format('Pattern report saved to %s', [FileName]));
+  except
+    Self.Logger.Error('Failed to save pattern report');
+  end;
+end;
+
+// Convenience method
+procedure TPatternBreaker.MaybeBreakPattern;
+begin
+  if Self.RandEngine.ShouldDoAction(Self.BreakPatternChance) then
+  begin
+    Self.Logger.Debug('Random pattern break triggered');
+    Self.InsertIdlePause;
+  end;
+end;

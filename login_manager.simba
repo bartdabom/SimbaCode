@@ -1,0 +1,177 @@
+// login_manager.simba
+
+type
+  TLoginManager = record
+    Vision: TVisionDetector;
+    State: TGameStateManager;
+    Logger: TActionLogger;
+    Rand: TRandomizationEngine;
+    
+    PatternBreaker: TPatternBreaker;
+    MouseIdle: TMouseIdleSimulation;
+    MissClick: TMissclickSimulator;
+    Attention: TAttentionSimulator;
+    
+    ClientRegion: TBox;
+    
+    // Templates (bitmap handles)
+    TAcceptButton: Integer;
+    TPlayNow: Integer;
+    TExistingUser: Integer;
+    TLoginButton: Integer;
+    TPasswordBox: Integer;
+    TUsernameBox: Integer;
+    TClickToPlay: Integer;
+    TTryAgain: Integer;
+    TMapIcon: Integer;
+  end;
+
+// Private helpers
+procedure TLoginManager.LoadTemplates(BasePath: String);
+begin
+  Self.TAcceptButton := LoadBitmap(BasePath + 'accept_button.png');
+  Self.TPlayNow := LoadBitmap(BasePath + 'play_now.png');
+  Self.TExistingUser := LoadBitmap(BasePath + 'existing_user.png');
+  Self.TLoginButton := LoadBitmap(BasePath + 'login_button.png');
+  Self.TPasswordBox := LoadBitmap(BasePath + 'password_box.png');
+  Self.TUsernameBox := LoadBitmap(BasePath + 'username_box.png');
+  Self.TClickToPlay := LoadBitmap(BasePath + 'click_to_play.png');
+  Self.TTryAgain := LoadBitmap(BasePath + 'try_again.png');
+  Self.TMapIcon := LoadBitmap(BasePath + 'map_icon.png');
+  Self.Logger.Debug('Login templates loaded');
+end;
+
+function TLoginManager.FindAndClick(Template: Integer): Boolean;
+var
+  X, Y: Integer;
+begin
+  Result := FindBitmap(Template, X, Y, Self.ClientRegion.X1, Self.ClientRegion.Y1,
+                       Self.ClientRegion.X2, Self.ClientRegion.Y2);
+  
+  if Result then
+  begin
+    X := X + (GetBitmapWidth(Template) div 2);
+    Y := Y + (GetBitmapHeight(Template) div 2);
+    
+    Sleep(Self.Rand.DecisionDelay);
+    HumanClick(X, Y);
+    Sleep(Self.Rand.ClusteredDelay(200, 0.3));
+  end;
+end;
+
+function TLoginManager.WaitForTemplate(Template: Integer; Timeout: Integer): Boolean;
+var
+  StartTime: Int64;
+  X, Y: Integer;
+begin
+  StartTime := GetTimeRunning();
+  repeat
+    if FindBitmap(Template, X, Y, Self.ClientRegion.X1, Self.ClientRegion.Y1,
+                  Self.ClientRegion.X2, Self.ClientRegion.Y2) then
+    begin
+      Result := True;
+      Exit;
+    end;
+    Sleep(200);
+  until (GetTimeRunning() - StartTime) > Timeout;
+  Result := False;
+end;
+
+function TLoginManager.IsLoggedIn: Boolean;
+var
+  X, Y: Integer;
+begin
+  Result := FindBitmap(Self.TMapIcon, X, Y, Self.ClientRegion.X1, Self.ClientRegion.Y1,
+                       Self.ClientRegion.X2, Self.ClientRegion.Y2);
+  
+  if Result then
+  begin
+    Self.State.SetBool('LoggedIn', True);
+    Self.Logger.Info('Login successful');
+  end;
+end;
+
+// Initialization
+procedure TLoginManager.Init(var Vision: TVisionDetector;
+                              var State: TGameStateManager;
+                              var Logger: TActionLogger;
+                              var Rand: TRandomizationEngine;
+                              var PatternBreaker: TPatternBreaker;
+                              var MouseIdle: TMouseIdleSimulation;
+                              var MissClick: TMissclickSimulator;
+                              var Attention: TAttentionSimulator;
+                              TemplatePath: String;
+                              ClientRegion: TBox);
+begin
+  Self.Vision := Vision;
+  Self.State := State;
+  Self.Logger := Logger;
+  Self.Rand := Rand;
+  Self.PatternBreaker := PatternBreaker;
+  Self.MouseIdle := MouseIdle;
+  Self.MissClick := MissClick;
+  Self.Attention := Attention;
+  Self.ClientRegion := ClientRegion;
+  
+  Self.LoadTemplates(TemplatePath);
+  Self.Logger.Info('LoginManager initialized');
+end;
+
+// Cleanup
+procedure TLoginManager.Free;
+begin
+  if Self.TAcceptButton >= 0 then FreeBitmap(Self.TAcceptButton);
+  if Self.TPlayNow >= 0 then FreeBitmap(Self.TPlayNow);
+  if Self.TExistingUser >= 0 then FreeBitmap(Self.TExistingUser);
+  if Self.TLoginButton >= 0 then FreeBitmap(Self.TLoginButton);
+  if Self.TPasswordBox >= 0 then FreeBitmap(Self.TPasswordBox);
+  if Self.TUsernameBox >= 0 then FreeBitmap(Self.TUsernameBox);
+  if Self.TClickToPlay >= 0 then FreeBitmap(Self.TClickToPlay);
+  if Self.TTryAgain >= 0 then FreeBitmap(Self.TTryAgain);
+  if Self.TMapIcon >= 0 then FreeBitmap(Self.TMapIcon);
+  Self.Logger.Info('LoginManager destroyed');
+end;
+
+// Login logic
+function TLoginManager.Login(Username, Password: String): Boolean;
+begin
+  Self.Logger.Info('Starting login process');
+  Self.State.SetString('Activity', 'LoggingIn');
+  
+  Self.Attention.LookAroundIdle;
+  Self.MouseIdle.CheckAndSimulate;
+  
+  if Self.FindAndClick(Self.TAcceptButton) then
+    Sleep(Self.Rand.HumanSleep(800, 1500));
+  
+  if Self.FindAndClick(Self.TPlayNow) then
+    Sleep(Self.Rand.HumanSleep(1000, 2000));
+  
+  if Self.FindAndClick(Self.TExistingUser) then
+    Sleep(Self.Rand.HumanSleep(800, 1400));
+  
+  if Self.FindAndClick(Self.TUsernameBox) then
+    HumanTypeText(Username);
+  
+  if Self.FindAndClick(Self.TPasswordBox) then
+    HumanTypeText(Password);
+  
+  if Self.FindAndClick(Self.TLoginButton) then
+    Sleep(Self.Rand.HumanSleep(2000, 3500));
+  
+  if Self.WaitForTemplate(Self.TClickToPlay, 10000) then
+  begin
+    Self.FindAndClick(Self.TClickToPlay);
+    Sleep(Self.Rand.HumanSleep(2000, 4000));
+  end;
+  
+  if Self.WaitForTemplate(Self.TTryAgain, 3000) then
+  begin
+    Self.Logger.Warning('Login failed, retrying');
+    Self.FindAndClick(Self.TTryAgain);
+  end;
+  
+  Result := Self.IsLoggedIn;
+  if Result then
+    Self.PatternBreaker.MaybeBreakPattern;
+end;

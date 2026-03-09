@@ -1,0 +1,343 @@
+// inventory_manager.simba
+
+type
+  TInventorySlot = record
+    Index: Integer;
+    SlotBox: TBox;
+    IsOccupied: Boolean;
+    ItemBitmap: Integer;
+    LastChecked: Int64;
+  end;
+
+  TInventoryManager = record
+    InventoryGrid: array[0..27] of TInventorySlot;
+    VisionDetector: TVisionDetector;
+    StateManager: TGameStateManager;
+    Logger: TActionLogger;
+    RandEngine: TRandomizationEngine;
+  end;
+
+// Private helpers
+procedure TInventoryManager.InitializeGrid;
+var
+  i: Integer;
+begin
+  for i := 0 to 27 do
+  begin
+    Self.InventoryGrid[i].Index := i;
+    Self.InventoryGrid[i].SlotBox := GetInventorySlotBox(i + 1);
+    Self.InventoryGrid[i].IsOccupied := False;
+    Self.InventoryGrid[i].ItemBitmap := -1;
+    Self.InventoryGrid[i].LastChecked := 0;
+  end;
+  Self.Logger.Debug('Inventory grid initialized');
+end;
+
+function TInventoryManager.GetSlotCenter(SlotIndex: Integer): TPoint;
+var
+  B: TBox;
+begin
+  B := Self.InventoryGrid[SlotIndex].SlotBox;
+  Result.X := (B.X1 + B.X2) div 2;
+  Result.Y := (B.Y1 + B.Y2) div 2;
+  Result.X := Result.X + Self.RandEngine.JitterAmount;
+  Result.Y := Result.Y + Self.RandEngine.JitterAmount;
+end;
+
+// Initialization
+procedure TInventoryManager.Init(var VisionDetector: TVisionDetector;
+                                  var StateManager: TGameStateManager;
+                                  var Logger: TActionLogger;
+                                  var RandEngine: TRandomizationEngine);
+begin
+  Self.VisionDetector := VisionDetector;
+  Self.StateManager := StateManager;
+  Self.Logger := Logger;
+  Self.RandEngine := RandEngine;
+  Self.InitializeGrid;
+  Self.Logger.Info('InventoryManager initialized');
+end;
+
+// Cleanup
+procedure TInventoryManager.Free;
+var
+  i: Integer;
+begin
+  for i := 0 to 27 do
+    if Self.InventoryGrid[i].ItemBitmap >= 0 then
+      FreeBitmap(Self.InventoryGrid[i].ItemBitmap);
+  Self.Logger.Info('InventoryManager destroyed');
+end;
+
+// Clicking
+procedure TInventoryManager.ClickSlot(SlotIndex: Integer; RightClick: Boolean = False);
+var
+  Center: TPoint;
+begin
+  Center := Self.GetSlotCenter(SlotIndex);
+  
+  if RightClick then
+  begin
+    Self.Logger.LogClick(Center.X, Center.Y, Format('Inventory Slot %d (Right)', [SlotIndex]));
+    HumanRightClick(Center.X, Center.Y);
+  end
+  else
+  begin
+    Self.Logger.LogClick(Center.X, Center.Y, Format('Inventory Slot %d', [SlotIndex]));
+    HumanClick(Center.X, Center.Y);
+  end;
+  
+  Sleep(Self.RandEngine.HumanSleep(100, 250));
+end;
+
+procedure TInventoryManager.UseItemOnSlot(SourceSlot, TargetSlot: Integer);
+var
+  Src, Dest: TPoint;
+begin
+  Src := Self.GetSlotCenter(SourceSlot);
+  Dest := Self.GetSlotCenter(TargetSlot);
+  Self.Logger.LogAction('UseItemOn', Format('Slot %d -> Slot %d', [SourceSlot, TargetSlot]));
+  HumanClick(Src.X, Src.Y);
+  Sleep(Self.RandEngine.HumanSleep(150, 300));
+  HumanClick(Dest.X, Dest.Y);
+  Sleep(Self.RandEngine.HumanSleep(200, 400));
+end;
+
+// Dropping
+procedure TInventoryManager.DropItem(SlotIndex: Integer);
+var
+  Center: TPoint;
+begin
+  Center := Self.GetSlotCenter(SlotIndex);
+  Self.Logger.LogAction('DropItem', Format('Slot %d', [SlotIndex]));
+  HumanRightClick(Center.X, Center.Y);
+  Sleep(Self.RandEngine.HumanSleep(80, 180));
+  HumanClick(Center.X, Center.Y + 17 + Random(-2, 2));
+  Self.MarkSlotOccupied(SlotIndex, False);
+end;
+
+procedure TInventoryManager.DropAllExcept(KeepSlots: TIntegerArray);
+var
+  i, j: Integer;
+  Keep: Boolean;
+begin
+  for i := 0 to 27 do
+  begin
+    Keep := False;
+    for j := 0 to High(KeepSlots) do
+      if i = KeepSlots[j] then
+        Keep := True;
+    
+    if not Keep and Self.InventoryGrid[i].IsOccupied then
+      Self.DropItem(i);
+  end;
+end;
+
+procedure TInventoryManager.ShiftDropPattern(StartSlot, Count: Integer);
+var
+  i, MaxSlot: Integer;
+begin
+  KeyDown(VK_SHIFT);
+  Sleep(Self.RandEngine.MicroPause);
+  
+  if StartSlot + Count - 1 < 27 then
+    MaxSlot := StartSlot + Count - 1
+  else
+    MaxSlot := 27;
+  
+  for i := StartSlot to MaxSlot do
+    if Self.InventoryGrid[i].IsOccupied then
+    begin
+      Self.ClickSlot(i, False);
+      Self.MarkSlotOccupied(i, False);
+      Sleep(Self.RandEngine.ClusteredDelay(100, 0.3));
+    end;
+  
+  KeyUp(VK_SHIFT);
+end;
+
+// Inventory queries
+function TInventoryManager.GetOccupiedSlots: TIntegerArray;
+var
+  i, c: Integer;
+begin
+  c := 0;
+  SetLength(Result, 28);
+  
+  for i := 0 to 27 do
+    if Self.InventoryGrid[i].IsOccupied then
+    begin
+      Result[c] := i;
+      Inc(c);
+    end;
+  
+  SetLength(Result, c);
+end;
+
+function TInventoryManager.GetEmptySlots: TIntegerArray;
+var
+  i, c: Integer;
+begin
+  c := 0;
+  SetLength(Result, 28);
+  
+  for i := 0 to 27 do
+    if not Self.InventoryGrid[i].IsOccupied then
+    begin
+      Result[c] := i;
+      Inc(c);
+    end;
+  
+  SetLength(Result, c);
+end;
+
+function TInventoryManager.GetInventoryCount: Integer;
+begin
+  Result := Length(Self.GetOccupiedSlots);
+  Self.StateManager.SetInt('InventoryCount', Result);
+end;
+
+function TInventoryManager.IsInventoryFull: Boolean;
+begin
+  Result := (Self.GetInventoryCount = 28);
+end;
+
+function TInventoryManager.IsInventoryEmpty: Boolean;
+begin
+  Result := (Self.GetInventoryCount = 0);
+end;
+
+function TInventoryManager.FindFirstEmptySlot: Integer;
+var
+  i: Integer;
+begin
+  Result := -1;
+  for i := 0 to 27 do
+    if not Self.InventoryGrid[i].IsOccupied then
+    begin
+      Result := i;
+      Exit;
+    end;
+end;
+
+function TInventoryManager.FindFirstOccupiedSlot: Integer;
+var
+  i: Integer;
+begin
+  Result := -1;
+  for i := 0 to 27 do
+    if Self.InventoryGrid[i].IsOccupied then
+    begin
+      Result := i;
+      Exit;
+    end;
+end;
+
+// Detection (using Simba's bitmap functions)
+function TInventoryManager.DetectItem(ItemTemplate: Integer; Tolerance: Integer = 10): TIntegerArray;
+var
+  i, c, X, Y: Integer;
+  B: TBox;
+begin
+  c := 0;
+  SetLength(Result, 28);
+  
+  for i := 0 to 27 do
+  begin
+    B := Self.InventoryGrid[i].SlotBox;
+    if FindBitmap(ItemTemplate, X, Y, B.X1, B.Y1, B.X2, B.Y2) then
+    begin
+      Result[c] := i;
+      Inc(c);
+    end;
+  end;
+  
+  SetLength(Result, c);
+end;
+
+function TInventoryManager.HasItem(ItemTemplate: Integer; Tolerance: Integer = 10): Boolean;
+begin
+  Result := Length(Self.DetectItem(ItemTemplate, Tolerance)) > 0;
+end;
+
+function TInventoryManager.CountItems(ItemTemplate: Integer; Tolerance: Integer = 10): Integer;
+begin
+  Result := Length(Self.DetectItem(ItemTemplate, Tolerance));
+end;
+
+function TInventoryManager.FindItemSlot(ItemTemplate: Integer; Tolerance: Integer = 10): Integer;
+var
+  Slots: TIntegerArray;
+begin
+  Slots := Self.DetectItem(ItemTemplate, Tolerance);
+  if Length(Slots) > 0 then
+    Result := Slots[0]
+  else
+    Result := -1;
+end;
+
+// State management
+procedure TInventoryManager.UpdateInventoryState;
+var
+  i: Integer;
+begin
+  for i := 0 to 27 do
+    Self.InventoryGrid[i].LastChecked := GetTimeRunning();
+  
+  Self.GetInventoryCount;
+end;
+
+procedure TInventoryManager.MarkSlotOccupied(SlotIndex: Integer; Occupied: Boolean);
+begin
+  Self.InventoryGrid[SlotIndex].IsOccupied := Occupied;
+  Self.InventoryGrid[SlotIndex].LastChecked := GetTimeRunning();
+end;
+
+function TInventoryManager.GetSlotCoordinates(SlotIndex: Integer): TPoint;
+begin
+  Result := Self.GetSlotCenter(SlotIndex);
+end;
+
+// Statistics
+procedure TInventoryManager.SaveInventorySnapshot(const FileName: String);
+var
+  Report: TStringArray;
+  i, Count: Integer;
+  FileHandle: Integer;
+  AllContent: String;
+begin
+  SetLength(Report, 0);
+  
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := '=== Inventory Snapshot ===';
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := Format('Total Items: %d/28', [Self.GetInventoryCount]);
+  SetLength(Report, Length(Report) + 1);
+  Report[High(Report)] := 'Occupied Slots:';
+  
+  for i := 0 to 27 do
+  begin
+    if Self.InventoryGrid[i].IsOccupied then
+    begin
+      SetLength(Report, Length(Report) + 1);
+      Report[High(Report)] := Format('  Slot %d', [i]);
+    end;
+  end;
+  
+  AllContent := '';
+  for i := 0 to High(Report) do
+  begin
+    if i > 0 then
+      AllContent := AllContent + #13#10;
+    AllContent := AllContent + Report[i];
+  end;
+  
+  try
+    FileHandle := RewriteFile(FileName, False);
+    WriteFileString(FileHandle, AllContent);
+    CloseFile(FileHandle);
+    Self.Logger.Info(Format('Inventory snapshot saved to %s', [FileName]));
+  except
+    Self.Logger.Error('Failed to save inventory snapshot');
+  end;
+end;

@@ -1,0 +1,204 @@
+// keyboard_human.simba
+
+procedure HumanPressKey(Key: Integer);
+begin
+  KeyDown(Key);
+  Sleep(Random(40, 95));
+  KeyUp(Key);
+  Sleep(Random(35, 120));
+end;
+
+procedure HumanPressEnter;
+begin
+  KeyDown(VK_RETURN);
+  Sleep(Random(45, 95));
+  KeyUp(VK_RETURN);
+  Sleep(Random(100, 250));
+end;
+
+procedure HumanPressEscape;
+begin
+  KeyDown(VK_ESCAPE);
+  Sleep(Random(40, 85));
+  KeyUp(VK_ESCAPE);
+  Sleep(Random(80, 180));
+end;
+
+procedure HumanPressTab;
+begin
+  KeyDown(VK_TAB);
+  Sleep(Random(45, 90));
+  KeyUp(VK_TAB);
+  Sleep(Random(70, 160));
+end;
+
+procedure HumanPressSpace;
+begin
+  KeyDown(VK_SPACE);
+  Sleep(Random(40, 85));
+  KeyUp(VK_SPACE);
+  Sleep(Random(60, 140));
+end;
+
+procedure HumanHoldKey(Key: Integer; Duration: Integer);
+var
+  HoldTime: Integer;
+begin
+  HoldTime := Duration + Random(-20, 20);
+  KeyDown(Key);
+  Sleep(HoldTime);
+  KeyUp(Key);
+  Sleep(Random(40, 110));
+end;
+
+procedure HumanPressKeyMultiple(Key: Integer; Count: Integer);
+var
+  i: Integer;
+begin
+  for i := 1 to Count do
+  begin
+    KeyDown(Key);
+    Sleep(Random(35, 75));
+    KeyUp(Key);
+    Sleep(Random(60, 150));
+  end;
+end;
+
+procedure HumanTypeText(Text: String);
+var
+  i, BaseDelay, VarianceDelay, CharDelay: Integer;
+begin
+  for i := 1 to Length(Text) do
+  begin
+    BaseDelay := Random(80, 160);
+    if Random(0, 100) < 8 then
+      VarianceDelay := Random(200, 500)
+    else
+      VarianceDelay := Random(0, 40);
+    CharDelay := BaseDelay + VarianceDelay;
+
+    KeyDown(Ord(Text[i]));
+    Sleep(Random(30, 70));
+    KeyUp(Ord(Text[i]));
+    Sleep(CharDelay);
+  end;
+end;
+
+procedure HumanTypeTextFast(Text: String);
+var
+  i: Integer;
+begin
+  for i := 1 to Length(Text) do
+  begin
+    KeyDown(Ord(Text[i]));
+    Sleep(Random(25, 50));
+    KeyUp(Ord(Text[i]));
+    Sleep(Random(40, 90));
+  end;
+end;
+
+procedure HumanTypeTextSlow(Text: String);
+var
+  i: Integer;
+begin
+  for i := 1 to Length(Text) do
+  begin
+    KeyDown(Ord(Text[i]));
+    Sleep(Random(35, 75));
+    KeyUp(Ord(Text[i]));
+    Sleep(Random(150, 300));
+  end;
+end;
+
+procedure HumanTypeWithTypos(Text: String; TypoChance: Integer);
+var
+  i, BaseDelay: Integer;
+begin
+  for i := 1 to Length(Text) do
+  begin
+    if Random(0, 100) < TypoChance then
+    begin
+      // Type wrong character
+      KeyDown(Ord(Chr(Random(97, 122))));
+      Sleep(Random(30, 60));
+      KeyUp(Ord(Chr(Random(97, 122))));
+      Sleep(Random(100, 200));
+
+      // Backspace
+      KeyDown(VK_BACK);
+      Sleep(Random(40, 70));
+      KeyUp(VK_BACK);
+      Sleep(Random(80, 150));
+    end;
+
+    BaseDelay := Random(80, 160);
+    if Random(0, 100) < 10 then
+      BaseDelay := BaseDelay + Random(200, 450);
+
+    KeyDown(Ord(Text[i]));
+    Sleep(Random(30, 70));
+    KeyUp(Ord(Text[i]));
+    Sleep(BaseDelay);
+  end;
+end;
+
+procedure HumanKeyCombo(Key1, Key2: Integer);
+begin
+  KeyDown(Key1);
+  Sleep(Random(30, 60));
+  KeyDown(Key2);
+  Sleep(Random(40, 80));
+  KeyUp(Key2);
+  Sleep(Random(20, 50));
+  KeyUp(Key1);
+  Sleep(Random(50, 140));
+end;
+
+procedure HumanKeyCombo3(Key1, Key2, Key3: Integer);
+begin
+  KeyDown(Key1);
+  Sleep(Random(25, 55));
+  KeyDown(Key2);
+  Sleep(Random(20, 45));
+  KeyDown(Key3);
+  Sleep(Random(40, 75));
+  KeyUp(Key3);
+  Sleep(Random(20, 45));
+  KeyUp(Key2);
+  Sleep(Random(20, 45));
+  KeyUp(Key1);
+  Sleep(Random(50, 130));
+end;
+
+procedure HumanBackspace(Count: Integer);
+var
+  i: Integer;
+begin
+  for i := 1 to Count do
+  begin
+    KeyDown(VK_BACK);
+    Sleep(Random(35, 70));
+    KeyUp(VK_BACK);
+    Sleep(Random(50, 120));
+  end;
+end;
+
+procedure HumanSelectAll;
+begin
+  HumanKeyCombo(VK_CONTROL, Ord('A'));
+end;
+
+procedure HumanCopy;
+begin
+  HumanKeyCombo(VK_CONTROL, Ord('C'));
+end;
+
+procedure HumanPaste;
+begin
+  HumanKeyCombo(VK_CONTROL, Ord('V'));
+end;
+
+procedure HumanCut;
+begin
+  HumanKeyCombo(VK_CONTROL, Ord('X'));
+end;

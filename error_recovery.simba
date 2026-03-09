@@ -1,0 +1,214 @@
+// error_recovery.simba
+
+type
+  TRetryStrategy = (rsLinear, rsExponential, rsFibonacci);
+  TRecoveryAction = (raRetry, raSkip, raAbort, raCustom);
+
+  TErrorContext = record
+    ErrorMessage: String;
+    StackTrace: String;
+    Timestamp: Int64;
+    AttemptNumber: Integer;
+    ActionName: String;
+  end;
+
+  TErrorRecovery = record
+    Logger: TActionLogger;
+    RandEngine: TRandomizationEngine;
+    MaxRetries: Integer;
+    RetryStrategy: TRetryStrategy;
+    BaseDelayMS: Integer;
+    MaxDelayMS: Integer;
+    EnableLogging: Boolean;
+    TotalRetries: Integer;
+    SuccessfulActions: Integer;
+    FailedActions: Integer;
+  end;
+
+// Private helpers
+function TErrorRecovery.CalculateRetryDelay(AttemptNumber: Integer): Integer;
+var
+  Delay: Integer;
+  Fib1, Fib2, i: Integer;
+begin
+  case Self.RetryStrategy of
+    rsLinear:
+      Delay := Self.BaseDelayMS * AttemptNumber;
+
+    rsExponential:
+      Delay := Round(Self.BaseDelayMS * Power(2, AttemptNumber - 1));
+
+    rsFibonacci:
+      begin
+        if AttemptNumber <= 2 then
+          Delay := Self.BaseDelayMS
+        else
+        begin
+          Fib1 := 1;
+          Fib2 := 1;
+          for i := 3 to AttemptNumber do
+          begin
+            Delay := Fib1 + Fib2;
+            Fib1 := Fib2;
+            Fib2 := Delay;
+          end;
+          Delay := Delay * Self.BaseDelayMS;
+        end;
+      end;
+  else
+    Delay := Self.BaseDelayMS;
+  end;
+
+  if Delay > Self.MaxDelayMS then
+    Delay := Self.MaxDelayMS;
+
+  Delay := Self.RandEngine.RandomDeviation(Delay, 0.1);
+  Result := Delay;
+end;
+
+procedure TErrorRecovery.LogRetry(const Context: TErrorContext; Delay: Integer);
+begin
+  if Self.EnableLogging then
+  begin
+    Self.Logger.Warning(Format('Retry %d/%d for "%s" after %d ms - Error: %s',
+      [Context.AttemptNumber, Self.MaxRetries, Context.ActionName, Delay, Context.ErrorMessage]));
+  end;
+end;
+
+function TErrorRecovery.BuildContext(const ErrorMsg: String; AttemptNum: Integer; const ActionName: String): TErrorContext;
+begin
+  Result.ErrorMessage := ErrorMsg;
+  Result.StackTrace := '';
+  Result.Timestamp := GetTimeRunning();
+  Result.AttemptNumber := AttemptNum;
+  Result.ActionName := ActionName;
+end;
+
+// Initialization
+procedure TErrorRecovery.Init(var Logger: TActionLogger;
+                               var RandEngine: TRandomizationEngine;
+                               MaxRetries: Integer = 3;
+                               Strategy: TRetryStrategy = rsExponential;
+                               BaseDelayMS: Integer = 1000;
+                               MaxDelayMS: Integer = 10000);
+begin
+  Self.Logger := Logger;
+  Self.RandEngine := RandEngine;
+  Self.MaxRetries := MaxRetries;
+  Self.RetryStrategy := Strategy;
+  Self.BaseDelayMS := BaseDelayMS;
+  Self.MaxDelayMS := MaxDelayMS;
+  Self.EnableLogging := True;
+  Self.TotalRetries := 0;
+  Self.SuccessfulActions := 0;
+  Self.FailedActions := 0;
+  
+  Self.Logger.Info('ErrorRecovery initialized');
+end;
+
+// Cleanup
+procedure TErrorRecovery.Free;
+begin
+  Self.Logger.Info(Format('ErrorRecovery destroyed - Success: %d, Failed: %d, Total Retries: %d',
+    [Self.SuccessfulActions, Self.FailedActions, Self.TotalRetries]));
+end;
+
+// Simplified retry wrapper - user must handle try/except themselves
+function TErrorRecovery.ShouldRetry(Attempt: Integer; out DelayMS: Integer): Boolean;
+begin
+  Result := Attempt <= Self.MaxRetries;
+  if Result then
+  begin
+    DelayMS := Self.CalculateRetryDelay(Attempt);
+    Inc(Self.TotalRetries);
+  end;
+end;
+
+procedure TErrorRecovery.LogError(const ActionName, ErrorMsg: String; Attempt: Integer);
+var
+  Context: TErrorContext;
+  Delay: Integer;
+begin
+  Context := Self.BuildContext(ErrorMsg, Attempt, ActionName);
+  
+  if Attempt > Self.MaxRetries then
+  begin
+    Self.Logger.Error(Format('"%s" failed after %d attempts: %s',
+      [ActionName, Self.MaxRetries, ErrorMsg]));
+    Inc(Self.FailedActions);
+  end
+  else
+  begin
+    Delay := Self.CalculateRetryDelay(Attempt);
+    Self.LogRetry(Context, Delay);
+  end;
+end;
+
+procedure TErrorRecovery.LogSuccess(const ActionName: String; Attempt: Integer);
+begin
+  if Attempt > 1 then
+    Self.Logger.Info(Format('"%s" succeeded on attempt %d', [ActionName, Attempt]));
+  Inc(Self.SuccessfulActions);
+end;
+
+// Configuration
+procedure TErrorRecovery.SetMaxRetries(Value: Integer);
+begin
+  Self.MaxRetries := Value;
+  Self.Logger.Debug(Format('Max retries set to %d', [Value]));
+end;
+
+procedure TErrorRecovery.SetRetryStrategy(Value: TRetryStrategy);
+var
+  StrategyName: String;
+begin
+  Self.RetryStrategy := Value;
+  
+  case Value of
+    rsLinear: StrategyName := 'Linear';
+    rsExponential: StrategyName := 'Exponential';
+    rsFibonacci: StrategyName := 'Fibonacci';
+  end;
+  
+  Self.Logger.Debug(Format('Retry strategy set to %s', [StrategyName]));
+end;
+
+// Statistics
+function TErrorRecovery.GetTotalRetries: Integer;
+begin
+  Result := Self.TotalRetries;
+end;
+
+function TErrorRecovery.GetSuccessRate: Double;
+var
+  TotalActions: Integer;
+begin
+  TotalActions := Self.SuccessfulActions + Self.FailedActions;
+  
+  if TotalActions > 0 then
+    Result := (Self.SuccessfulActions / TotalActions) * 100.0
+  else
+    Result := 0.0;
+end;
+
+// Simple recovery actions
+procedure TErrorRecovery.PressEscape;
+begin
+  Self.Logger.Debug('Recovery action: Pressing escape');
+  HumanPressKey(VK_ESCAPE);
+  Sleep(Self.RandEngine.HumanSleep(300, 600));
+end;
+
+procedure TErrorRecovery.WaitAndRetry(DelayMS: Integer);
+begin
+  Self.Logger.Debug(Format('Waiting %d ms before retry...', [DelayMS]));
+  Sleep(DelayMS);
+end;
+
+procedure TErrorRecovery.ResetToSafeState;
+begin
+  Self.Logger.Info('Resetting to safe state...');
+  HumanPressKey(VK_ESCAPE);
+  Sleep(Self.RandEngine.HumanSleep(500, 1000));
+  // Add more recovery actions as needed
+end;

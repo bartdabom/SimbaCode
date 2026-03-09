@@ -1,0 +1,313 @@
+// attention_simulator.simba
+
+type
+  TAttentionState = (asFullyFocused, asNormal, asDistracted, asZonedOut);
+
+  TAttentionSimulator = record
+    StateManager: TGameStateManager;
+    Logger: TActionLogger;
+    RandEngine: TRandomizationEngine;
+    
+    CurrentAttention: TAttentionState;
+    SessionStart: Int64;
+    LastAttentionChange: Int64;
+    LastCameraMove: Int64;
+  end;
+
+// Private helper functions
+procedure TAttentionSimulator.UpdateAttentionState;
+var
+  SessionMinutes: Double;
+  TransitionChance: Double;
+  ElapsedMs: Int64;
+begin
+  ElapsedMs := GetTimeRunning() - Self.SessionStart;
+  SessionMinutes := ElapsedMs / 60000.0;
+
+  // Attention degrades over time
+  if SessionMinutes < 30 then
+    TransitionChance := 0.05
+  else if SessionMinutes < 60 then
+    TransitionChance := 0.10
+  else if SessionMinutes < 120 then
+    TransitionChance := 0.15
+  else
+    TransitionChance := 0.25;
+
+  if Self.RandEngine.ShouldDoAction(TransitionChance) then
+  begin
+    case Self.CurrentAttention of
+      asFullyFocused:
+        Self.CurrentAttention := asNormal;
+
+      asNormal:
+        begin
+          if Self.RandEngine.ShouldDoAction(0.7) then
+            Self.CurrentAttention := asDistracted
+          else
+            Self.CurrentAttention := asFullyFocused;
+        end;
+
+      asDistracted:
+        begin
+          if Self.RandEngine.ShouldDoAction(0.5) then
+            Self.CurrentAttention := asZonedOut
+          else
+            Self.CurrentAttention := asNormal;
+        end;
+
+      asZonedOut:
+        Self.CurrentAttention := asDistracted;
+    end;
+
+    Self.Logger.Debug(Format('Attention state changed to: %d', [Ord(Self.CurrentAttention)]));
+    Self.LastAttentionChange := GetTimeRunning();
+    Self.StateManager.SetInt('AttentionState', Ord(Self.CurrentAttention));
+  end;
+end;
+
+function TAttentionSimulator.GetAttentionMultiplier: Double;
+begin
+  case Self.CurrentAttention of
+    asFullyFocused: Result := 0.8;
+    asNormal: Result := 1.0;
+    asDistracted: Result := 1.3;
+    asZonedOut: Result := 1.8;
+  else
+    Result := 1.0;
+  end;
+end;
+
+// Initialization
+procedure TAttentionSimulator.Init(var StateManager: TGameStateManager;
+                                    var Logger: TActionLogger;
+                                    var RandEngine: TRandomizationEngine);
+begin
+  Self.StateManager := StateManager;
+  Self.Logger := Logger;
+  Self.RandEngine := RandEngine;
+
+  Self.CurrentAttention := asNormal;
+  Self.SessionStart := GetTimeRunning();
+  Self.LastAttentionChange := GetTimeRunning();
+  Self.LastCameraMove := GetTimeRunning();
+
+  Self.Logger.Info('AttentionSimulator initialized');
+end;
+
+// Cleanup
+procedure TAttentionSimulator.Free;
+begin
+  Self.Logger.Info('AttentionSimulator destroyed');
+end;
+
+// Public methods
+procedure TAttentionSimulator.SimulateAttentionSpan;
+begin
+  Self.UpdateAttentionState;
+
+  case Self.CurrentAttention of
+    asFullyFocused:
+      Self.Logger.Debug('Player fully focused');
+
+    asNormal:
+      begin
+        if Self.RandEngine.ShouldDoAction(0.1) then
+          Self.RandomCameraMovement;
+      end;
+
+    asDistracted:
+      begin
+        Self.Logger.Debug('Player distracted');
+        if Self.RandEngine.ShouldDoAction(0.3) then
+          Self.SimulateDistraction;
+      end;
+
+    asZonedOut:
+      begin
+        Self.Logger.Warning('Player zoned out');
+        Self.SimulateZoneOut;
+      end;
+  end;
+end;
+
+function TAttentionSimulator.GetCurrentAttention: TAttentionState;
+begin
+  Result := Self.CurrentAttention;
+end;
+
+function TAttentionSimulator.GetReactionTimeMS: Integer;
+var
+  BaseReaction: Integer;
+begin
+  BaseReaction := 200;
+  Result := Round(BaseReaction * Self.GetAttentionMultiplier);
+  Result := Self.RandEngine.RandomDeviation(Result, 0.2);
+end;
+
+procedure TAttentionSimulator.RandomCameraMovement;
+var
+  TimeSinceLastMove: Int64;
+  Direction: Integer;
+  Duration: Integer;
+begin
+  TimeSinceLastMove := GetTimeRunning() - Self.LastCameraMove;
+
+  if TimeSinceLastMove < 5000 then
+    Exit;
+
+  Self.Logger.Debug('Random camera movement');
+
+  Direction := Random(0, 4);
+  Duration := Self.RandEngine.HumanSleep(200, 800);
+
+  case Direction of
+    0: begin KeyDown(VK_LEFT); Sleep(Duration); KeyUp(VK_LEFT); end;
+    1: begin KeyDown(VK_RIGHT); Sleep(Duration); KeyUp(VK_RIGHT); end;
+    2: begin KeyDown(VK_UP); Sleep(Duration); KeyUp(VK_UP); end;
+    3: begin KeyDown(VK_DOWN); Sleep(Duration); KeyUp(VK_DOWN); end;
+  end;
+
+  Self.LastCameraMove := GetTimeRunning();
+end;
+
+procedure TAttentionSimulator.LookAroundIdle;
+begin
+  Self.Logger.Debug('Looking around (idle)');
+  KeyDown(VK_LEFT);
+  Sleep(Self.RandEngine.HumanSleep(400, 800));
+  KeyUp(VK_LEFT);
+  Sleep(Self.RandEngine.HumanSleep(300, 700));
+  KeyDown(VK_RIGHT);
+  Sleep(Self.RandEngine.HumanSleep(400, 800));
+  KeyUp(VK_RIGHT);
+  Self.LastCameraMove := GetTimeRunning();
+end;
+
+procedure TAttentionSimulator.ZoomCamera;
+begin
+  Self.Logger.Debug('Zooming camera');
+  Sleep(Self.RandEngine.HumanSleep(200, 500));
+end;
+
+procedure TAttentionSimulator.RotateCamera(Degrees: Integer);
+var
+  Steps, i: Integer;
+  KeyToUse: Integer;
+begin
+  Self.Logger.Debug(Format('Rotating camera %d degrees', [Degrees]));
+  if Degrees > 0 then
+    KeyToUse := VK_RIGHT
+  else
+    KeyToUse := VK_LEFT;
+  Steps := Abs(Degrees) div 10;
+  for i := 1 to Steps do
+  begin
+    KeyDown(KeyToUse);
+    Sleep(Self.RandEngine.HumanSleep(50, 100));
+    KeyUp(KeyToUse);
+    Sleep(Self.RandEngine.MicroPause);
+  end;
+  Self.LastCameraMove := GetTimeRunning();
+end;
+
+procedure TAttentionSimulator.RandomTabSwitch;
+var
+  TabChoice: Integer;
+begin
+  TabChoice := Random(0, 4);
+  Self.Logger.Debug(Format('Random tab switch: %d', [TabChoice]));
+  case TabChoice of
+    0: Self.CheckStats;
+    1: Self.CheckQuests;
+    2: Self.ReadChat;
+    3: HumanPressKey(VK_F2);
+  end;
+  Sleep(Self.RandEngine.HumanSleep(500, 2000));
+  HumanPressKey(VK_ESCAPE);
+end;
+
+procedure TAttentionSimulator.CheckStats;
+begin
+  Self.Logger.Debug('Checking stats');
+  HumanPressKey(VK_F1);
+  Sleep(Self.RandEngine.HumanSleep(800, 2500));
+  HumanPressKey(VK_ESCAPE);
+end;
+
+procedure TAttentionSimulator.CheckQuests;
+begin
+  Self.Logger.Debug('Checking quests');
+  HumanPressKey(VK_F3);
+  Sleep(Self.RandEngine.HumanSleep(1000, 3000));
+  HumanPressKey(VK_ESCAPE);
+end;
+
+procedure TAttentionSimulator.ReadChat;
+begin
+  Self.Logger.Debug('Reading chat');
+  MoveMouseHuman(200 + Random(-50, 50), 900 + Random(-30, 30));
+  Sleep(Self.RandEngine.HumanSleep(1500, 4000));
+end;
+
+procedure TAttentionSimulator.SimulateDistraction;
+begin
+  Self.Logger.Info('Simulating distraction...');
+  case Random(0, 3) of
+    0: Self.LookAroundIdle;
+    1: Self.RandomTabSwitch;
+    2: Self.ReadChat;
+  end;
+  Sleep(Self.RandEngine.HumanSleep(1000, 3000));
+end;
+
+procedure TAttentionSimulator.SimulateZoneOut;
+var
+  ZoneOutDuration: Integer;
+begin
+  ZoneOutDuration := Self.RandEngine.HumanSleep(5000, 15000);
+  Self.Logger.Warning(Format('Simulating zone-out for %d ms', [ZoneOutDuration]));
+  Sleep(ZoneOutDuration);
+  Self.RandomCameraMovement;
+  Sleep(Self.RandEngine.HumanSleep(500, 1000));
+  Self.RecoverAttention;
+end;
+
+procedure TAttentionSimulator.RecoverAttention;
+begin
+  Self.Logger.Info('Recovering attention');
+  Self.CurrentAttention := asNormal;
+  Self.StateManager.SetInt('AttentionState', Ord(Self.CurrentAttention));
+end;
+
+function TAttentionSimulator.ModifyActionDelay(BaseDelayMS: Integer): Integer;
+var
+  Multiplier: Double;
+begin
+  Multiplier := Self.GetAttentionMultiplier;
+  Result := Round(BaseDelayMS * Multiplier);
+  Result := Self.RandEngine.RandomDeviation(Result, 0.1);
+end;
+
+procedure TAttentionSimulator.SimulateWhileWaiting(WaitTimeMS: Integer);
+var
+  ElapsedMS: Int64;
+  StartTime: Int64;
+  NextAction: Int64;
+begin
+  StartTime := GetTimeRunning();
+  NextAction := StartTime + Self.RandEngine.HumanSleep(2000, 5000);
+  Self.Logger.Debug(Format('Simulating attention during %d ms wait', [WaitTimeMS]));
+  while True do
+  begin
+    ElapsedMS := GetTimeRunning() - StartTime;
+    if ElapsedMS >= WaitTimeMS then
+      Break;
+    if GetTimeRunning() >= NextAction then
+    begin
+      Self.SimulateAttentionSpan;
+      NextAction := GetTimeRunning() + Self.RandEngine.HumanSleep(3000, 8000);
+    end;
+    Sleep(200);
+  end;
+end;

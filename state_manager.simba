@@ -1,0 +1,346 @@
+// state_manager.simba
+
+type
+  TStateType = (stBoolean, stInteger, stFloat, stString, stTimer);
+
+  TStateValue = record
+    StateType: TStateType;
+    BoolValue: Boolean;
+    IntValue: Integer;
+    FloatValue: Double;
+    StringValue: String;
+    LastChanged: Int64;
+  end;
+
+  TStateEntry = record
+    Key: String;
+    Value: TStateValue;
+  end;
+
+  TGameStateManager = record
+    States: array of TStateEntry;
+    StateHistory: TStringArray;
+    MaxHistorySize: Integer;
+  end;
+
+// Private helpers
+function TGameStateManager.FindStateIndex(const StateName: String): Integer;
+var
+  i: Integer;
+begin
+  Result := -1;
+  for i := 0 to High(Self.States) do
+  begin
+    if Self.States[i].Key = StateName then
+    begin
+      Result := i;
+      Exit;
+    end;
+  end;
+end;
+
+procedure TGameStateManager.LogStateChange(const StateName: String; const OldValue, NewValue: String);
+var
+  LogEntry: String;
+  Elapsed: Int64;
+begin
+  Elapsed := GetTimeRunning();
+  LogEntry := Format('[%d] %s: %s -> %s', [Elapsed, StateName, OldValue, NewValue]);
+  
+  SetLength(Self.StateHistory, Length(Self.StateHistory) + 1);
+  Self.StateHistory[High(Self.StateHistory)] := LogEntry;
+
+  // Trim history if too large
+  while Length(Self.StateHistory) > Self.MaxHistorySize do
+  begin
+    // Shift array left
+    for Elapsed := 0 to High(Self.StateHistory) - 1 do
+      Self.StateHistory[Elapsed] := Self.StateHistory[Elapsed + 1];
+    SetLength(Self.StateHistory, Length(Self.StateHistory) - 1);
+  end;
+end;
+
+procedure TGameStateManager.SetStateValue(const StateName: String; State: TStateValue);
+var
+  Idx: Integer;
+begin
+  Idx := Self.FindStateIndex(StateName);
+  if Idx >= 0 then
+  begin
+    Self.States[Idx].Value := State;
+  end
+  else
+  begin
+    SetLength(Self.States, Length(Self.States) + 1);
+    Self.States[High(Self.States)].Key := StateName;
+    Self.States[High(Self.States)].Value := State;
+  end;
+end;
+
+// Initialization
+procedure TGameStateManager.Init(MaxHistorySize: Integer = 100);
+begin
+  SetLength(Self.States, 0);
+  SetLength(Self.StateHistory, 0);
+  Self.MaxHistorySize := MaxHistorySize;
+end;
+
+// Cleanup
+procedure TGameStateManager.Free;
+begin
+  SetLength(Self.States, 0);
+  SetLength(Self.StateHistory, 0);
+end;
+
+// Boolean states
+procedure TGameStateManager.SetBool(const StateName: String; Value: Boolean);
+var
+  State: TStateValue;
+  OldValue: String;
+  Idx: Integer;
+begin
+  OldValue := 'N/A';
+  Idx := Self.FindStateIndex(StateName);
+  if Idx >= 0 then
+  begin
+    if Self.States[Idx].Value.BoolValue then
+      OldValue := 'True'
+    else
+      OldValue := 'False';
+  end;
+
+  State.StateType := stBoolean;
+  State.BoolValue := Value;
+  State.LastChanged := GetTimeRunning();
+  Self.SetStateValue(StateName, State);
+
+  if Value then
+    Self.LogStateChange(StateName, OldValue, 'True')
+  else
+    Self.LogStateChange(StateName, OldValue, 'False');
+end;
+
+function TGameStateManager.GetBool(const StateName: String; Default: Boolean = False): Boolean;
+var
+  Idx: Integer;
+begin
+  Idx := Self.FindStateIndex(StateName);
+  if (Idx >= 0) and (Self.States[Idx].Value.StateType = stBoolean) then
+    Result := Self.States[Idx].Value.BoolValue
+  else
+    Result := Default;
+end;
+
+function TGameStateManager.HasChanged(const StateName: String; WithinMS: Integer): Boolean;
+begin
+  Result := (Self.StateExists(StateName)) and (Self.GetStateAge(StateName) < WithinMS);
+end;
+
+// Integer states
+procedure TGameStateManager.SetInt(const StateName: String; Value: Integer);
+var
+  State: TStateValue;
+  OldValue: String;
+  Idx: Integer;
+begin
+  OldValue := 'N/A';
+  Idx := Self.FindStateIndex(StateName);
+  if Idx >= 0 then
+    OldValue := IntToStr(Self.States[Idx].Value.IntValue);
+
+  State.StateType := stInteger;
+  State.IntValue := Value;
+  State.LastChanged := GetTimeRunning();
+  Self.SetStateValue(StateName, State);
+
+  Self.LogStateChange(StateName, OldValue, IntToStr(Value));
+end;
+
+function TGameStateManager.GetInt(const StateName: String; Default: Integer = 0): Integer;
+var
+  Idx: Integer;
+begin
+  Idx := Self.FindStateIndex(StateName);
+  if (Idx >= 0) and (Self.States[Idx].Value.StateType = stInteger) then
+    Result := Self.States[Idx].Value.IntValue
+  else
+    Result := Default;
+end;
+
+procedure TGameStateManager.IncrementInt(const StateName: String; Amount: Integer = 1);
+begin
+  Self.SetInt(StateName, Self.GetInt(StateName) + Amount);
+end;
+
+procedure TGameStateManager.DecrementInt(const StateName: String; Amount: Integer = 1);
+begin
+  Self.SetInt(StateName, Self.GetInt(StateName) - Amount);
+end;
+
+// Float states
+procedure TGameStateManager.SetFloat(const StateName: String; Value: Double);
+var
+  State: TStateValue;
+  OldValue: String;
+  Idx: Integer;
+begin
+  OldValue := 'N/A';
+  Idx := Self.FindStateIndex(StateName);
+  if Idx >= 0 then
+    OldValue := FloatToStr(Self.States[Idx].Value.FloatValue);
+
+  State.StateType := stFloat;
+  State.FloatValue := Value;
+  State.LastChanged := GetTimeRunning();
+  Self.SetStateValue(StateName, State);
+
+  Self.LogStateChange(StateName, OldValue, FloatToStr(Value));
+end;
+
+function TGameStateManager.GetFloat(const StateName: String; Default: Double = 0.0): Double;
+var
+  Idx: Integer;
+begin
+  Idx := Self.FindStateIndex(StateName);
+  if (Idx >= 0) and (Self.States[Idx].Value.StateType = stFloat) then
+    Result := Self.States[Idx].Value.FloatValue
+  else
+    Result := Default;
+end;
+
+// String states
+procedure TGameStateManager.SetString(const StateName: String; Value: String);
+var
+  State: TStateValue;
+  OldValue: String;
+  Idx: Integer;
+begin
+  OldValue := 'N/A';
+  Idx := Self.FindStateIndex(StateName);
+  if Idx >= 0 then
+    OldValue := Self.States[Idx].Value.StringValue;
+
+  State.StateType := stString;
+  State.StringValue := Value;
+  State.LastChanged := GetTimeRunning();
+  Self.SetStateValue(StateName, State);
+
+  Self.LogStateChange(StateName, OldValue, Value);
+end;
+
+function TGameStateManager.GetString(const StateName: String; Default: String = ''): String;
+var
+  Idx: Integer;
+begin
+  Idx := Self.FindStateIndex(StateName);
+  if (Idx >= 0) and (Self.States[Idx].Value.StateType = stString) then
+    Result := Self.States[Idx].Value.StringValue
+  else
+    Result := Default;
+end;
+
+// Timer states
+procedure TGameStateManager.StartTimer(const TimerName: String);
+var
+  State: TStateValue;
+begin
+  State.StateType := stTimer;
+  State.FloatValue := GetTimeRunning();
+  State.LastChanged := GetTimeRunning();
+  Self.SetStateValue(TimerName, State);
+end;
+
+function TGameStateManager.GetTimerElapsed(const TimerName: String): Int64;
+var
+  CurrentTick: Int64;
+  Idx: Integer;
+begin
+  Idx := Self.FindStateIndex(TimerName);
+  if (Idx >= 0) and (Self.States[Idx].Value.StateType = stTimer) then
+  begin
+    CurrentTick := GetTimeRunning();
+    Result := CurrentTick - Round(Self.States[Idx].Value.FloatValue);
+  end
+  else
+    Result := 0;
+end;
+
+procedure TGameStateManager.ResetTimer(const TimerName: String);
+begin
+  Self.StartTimer(TimerName);
+end;
+
+// State queries
+function TGameStateManager.StateExists(const StateName: String): Boolean;
+begin
+  Result := Self.FindStateIndex(StateName) >= 0;
+end;
+
+function TGameStateManager.GetStateAge(const StateName: String): Int64;
+var
+  Idx: Integer;
+begin
+  Idx := Self.FindStateIndex(StateName);
+  if Idx >= 0 then
+    Result := GetTimeRunning() - Self.States[Idx].Value.LastChanged
+  else
+    Result := -1;
+end;
+
+procedure TGameStateManager.ClearState(const StateName: String);
+var
+  Idx, i: Integer;
+begin
+  Idx := Self.FindStateIndex(StateName);
+  if Idx >= 0 then
+  begin
+    // Shift array to remove element
+    for i := Idx to High(Self.States) - 1 do
+      Self.States[i] := Self.States[i + 1];
+    SetLength(Self.States, Length(Self.States) - 1);
+    
+    Self.LogStateChange(StateName, 'EXISTS', 'CLEARED');
+  end;
+end;
+
+procedure TGameStateManager.ClearAllStates;
+var
+  Elapsed: Int64;
+begin
+  SetLength(Self.States, 0);
+  Elapsed := GetTimeRunning();
+  SetLength(Self.StateHistory, Length(Self.StateHistory) + 1);
+  Self.StateHistory[High(Self.StateHistory)] := Format('[%d] ALL STATES CLEARED', [Elapsed]);
+end;
+
+// History & debugging
+function TGameStateManager.GetHistory: TStringArray;
+begin
+  Result := Self.StateHistory;
+end;
+
+procedure TGameStateManager.SaveToFile(const FileName: String);
+var
+  FileHandle: Integer;
+  AllContent: String;
+  i: Integer;
+begin
+  if Length(Self.StateHistory) > 0 then
+  begin
+    AllContent := '';
+    for i := 0 to High(Self.StateHistory) do
+    begin
+      if i > 0 then
+        AllContent := AllContent + #13#10;
+      AllContent := AllContent + Self.StateHistory[i];
+    end;
+    
+    try
+      FileHandle := RewriteFile(FileName, False);
+      WriteFileString(FileHandle, AllContent);
+      CloseFile(FileHandle);
+    except
+      WriteLn('Error writing state history to file');
+    end;
+  end;
+end;

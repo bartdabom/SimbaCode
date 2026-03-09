@@ -1,0 +1,178 @@
+// action_logger.simba
+
+type
+  TLogLevel = (llDebug, llInfo, llWarning, llError, llCritical);
+
+  TActionLogger = record
+    ConsoleOutput: Boolean;
+    MinLogLevel: TLogLevel;
+    SessionStart: Int64;
+    ActionCount: Integer;
+  end;
+
+// Helper functions
+function TActionLogger.GetLogLevelStr(Level: TLogLevel): String;
+begin
+  case Level of
+    llDebug: Result := 'DEBUG';
+    llInfo: Result := 'INFO ';
+    llWarning: Result := 'WARN ';
+    llError: Result := 'ERROR';
+    llCritical: Result := 'CRIT ';
+  end;
+end;
+
+function TActionLogger.GetTimestamp: String;
+var
+  Elapsed: Int64;
+begin
+  Elapsed := GetTimeRunning();
+  Result := IntToStr(Elapsed div 1000) + 's';
+end;
+
+procedure TActionLogger.WriteToConsole(const Line: String);
+begin
+  if Self.ConsoleOutput then
+    WriteLn(Line);
+end;
+
+// Initialization
+procedure TActionLogger.Init(ConsoleOutput: Boolean = True; MinLevel: TLogLevel = llDebug);
+begin
+  Self.ConsoleOutput := ConsoleOutput;
+  Self.MinLogLevel := MinLevel;
+  Self.SessionStart := GetTimeRunning();
+  Self.ActionCount := 0;
+
+  Self.WriteToConsole('═══════════════════════════════════════════════════════════');
+  Self.WriteToConsole('Session Started');
+  Self.WriteToConsole('═══════════════════════════════════════════════════════════');
+end;
+
+// Cleanup
+procedure TActionLogger.Free;
+begin
+  Self.LogStatistics;
+  Self.WriteToConsole('═══════════════════════════════════════════════════════════');
+  Self.WriteToConsole('Session Ended');
+  Self.WriteToConsole('═══════════════════════════════════════════════════════════');
+end;
+
+// Main logging methods
+procedure TActionLogger.Debug(const Message: String);
+begin
+  if Self.MinLogLevel <= llDebug then
+    Self.WriteToConsole(Format('[%s] [%s] %s', [Self.GetTimestamp, Self.GetLogLevelStr(llDebug), Message]));
+end;
+
+procedure TActionLogger.Info(const Message: String);
+begin
+  if Self.MinLogLevel <= llInfo then
+    Self.WriteToConsole(Format('[%s] [%s] %s', [Self.GetTimestamp, Self.GetLogLevelStr(llInfo), Message]));
+end;
+
+procedure TActionLogger.Warning(const Message: String);
+begin
+  if Self.MinLogLevel <= llWarning then
+    Self.WriteToConsole(Format('[%s] [%s] %s', [Self.GetTimestamp, Self.GetLogLevelStr(llWarning), Message]));
+end;
+
+procedure TActionLogger.Error(const Message: String);
+begin
+  if Self.MinLogLevel <= llError then
+    Self.WriteToConsole(Format('[%s] [%s] %s', [Self.GetTimestamp, Self.GetLogLevelStr(llError), Message]));
+end;
+
+procedure TActionLogger.Critical(const Message: String);
+begin
+  Self.WriteToConsole(Format('[%s] [%s] %s', [Self.GetTimestamp, Self.GetLogLevelStr(llCritical), Message]));
+end;
+
+// Specialized logging
+procedure TActionLogger.LogAction(const ActionName: String; const Details: String = '');
+begin
+  Inc(Self.ActionCount);
+  if Details <> '' then
+    Self.Info(Format('ACTION: %s - %s', [ActionName, Details]))
+  else
+    Self.Info(Format('ACTION: %s', [ActionName]));
+end;
+
+procedure TActionLogger.LogStateChange(const StateName: String; const OldValue, NewValue: String);
+begin
+  Self.Info(Format('STATE CHANGE: %s [%s -> %s]', [StateName, OldValue, NewValue]));
+end;
+
+procedure TActionLogger.LogClick(X, Y: Integer; const ObjectName: String = '');
+begin
+  if ObjectName <> '' then
+    Self.Debug(Format('CLICK: (%d, %d) - %s', [X, Y, ObjectName]))
+  else
+    Self.Debug(Format('CLICK: (%d, %d)', [X, Y]));
+end;
+
+procedure TActionLogger.LogVisionResult(const TemplateName: String; MatchCount: Integer);
+begin
+  Self.Debug(Format('VISION: %s - %d matches found', [TemplateName, MatchCount]));
+end;
+
+procedure TActionLogger.LogError(const ErrorMessage: String; const StackTrace: String = '');
+begin
+  Self.Error(Format('EXCEPTION: %s', [ErrorMessage]));
+  if StackTrace <> '' then
+    Self.Error(Format('STACK: %s', [StackTrace]));
+end;
+
+// Performance tracking
+procedure TActionLogger.StartPerformanceTimer(const TimerName: String);
+begin
+  Self.Debug(Format('TIMER START: %s', [TimerName]));
+end;
+
+procedure TActionLogger.EndPerformanceTimer(const TimerName: String);
+begin
+  Self.Debug(Format('TIMER END: %s', [TimerName]));
+end;
+
+// Statistics
+function TActionLogger.GetActionsPerHour: Double;
+var
+  ElapsedHours: Double;
+  ElapsedMs: Int64;
+begin
+  ElapsedMs := GetTimeRunning() - Self.SessionStart;
+  ElapsedHours := ElapsedMs / 3600000.0;
+  if ElapsedHours > 0 then
+    Result := Self.ActionCount / ElapsedHours
+  else
+    Result := 0;
+end;
+
+function TActionLogger.GetSessionDuration: String;
+var
+  ElapsedMs: Int64;
+  TotalSeconds, Hours, Minutes, Seconds: Integer;
+begin
+  ElapsedMs := GetTimeRunning() - Self.SessionStart;
+  TotalSeconds := ElapsedMs div 1000;
+  Hours := TotalSeconds div 3600;
+  Minutes := (TotalSeconds mod 3600) div 60;
+  Seconds := TotalSeconds mod 60;
+  Result := Format('%dh %dm %ds', [Hours, Minutes, Seconds]);
+end;
+
+procedure TActionLogger.LogStatistics;
+begin
+  Self.Info('───────────────────────────────────────────────────────────');
+  Self.Info(Format('Session Duration: %s', [Self.GetSessionDuration]));
+  Self.Info(Format('Total Actions: %d', [Self.ActionCount]));
+  Self.Info(Format('Actions/Hour: %.1f', [Self.GetActionsPerHour]));
+  Self.Info('───────────────────────────────────────────────────────────');
+end;
+
+// Utility
+procedure TActionLogger.SetMinLogLevel(Level: TLogLevel);
+begin
+  Self.MinLogLevel := Level;
+  Self.Info(Format('Log level changed to: %s', [Self.GetLogLevelStr(Level)]));
+end;
